@@ -1,143 +1,113 @@
-# Telecare Grenada — Telemedicine Platform
+# Telecare Grenada: Telemedicine Platform (v2)
 
-A working, full-stack telemedicine application: real user accounts, a persistent
-database, a backend API, live updates, and peer-to-peer **video consultations**.
-
-This is a real application you run on your own machine or server, not a mock-up.
-
----
-
-## What it does
-
-**Patients can**
-- Register and sign in
-- Book a visit through a guided, AI-style symptom check-in (with emergency red-flag detection)
-- See their appointments
-- Join a secure video consultation with their doctor
-
-**Clinicians can**
-- Sign in to a console with a **live queue** that updates in real time
-- Open a patient's record (conditions, allergies, vitals, medications, AI pre-visit summary)
-- Write a visit note (SOAP) with an AI-draft helper, and save it
-- Add and send prescriptions
-- Mark a visit in progress / completed
-- Start a **video consultation** with the patient, with in-call chat
-
-**Under the hood**
-- Node.js + Express REST API
-- Password hashing (bcrypt) and signed-cookie sessions (JWT)
-- A persistent JSON-file database (`data/db.json`) — survives restarts
-- WebSocket server for the live queue, in-call chat, and WebRTC signaling
-- Real WebRTC peer-to-peer video between patient and clinician
+A working, full-stack telemedicine application that combines a **patient portal** in
+the style of Epic MyChart with a **practice workspace** in the style of athenahealth.
+Real accounts, a persistent database, a REST API, live updates over WebSockets, and
+peer-to-peer **video visits**.
 
 ---
 
-## Requirements
+## Patient portal (MyChart-style)
 
-- **Node.js 18 or newer** (check with `node --version`)
+- **Home**: next visit, a to-do list (check in, unread messages, new results, balance due, pending refills), recent results, health snapshot with a blood pressure trend, care team
+- **Schedule a visit**: guided AI check-in with emergency red-flag detection, real open time slots, cost estimate based on insurance
+- **eCheck-in**: confirm phone, insurance, medications and allergies, telehealth consent
+- **Visits**: upcoming visits (check in, join video, cancel) and past visits with the full **After Visit Summary**
+- **Messages**: secure threads with the care team
+- **Test results**: results released by the doctor, with standard ranges, range bars, flags and the doctor's note
+- **My health**: problem list, allergies, immunizations, medications with **refill requests**, home readings (blood pressure, glucose, weight) with trend charts
+- **Billing**: statements with insurer and patient portions, online payment (demo, no card taken)
+- **Profile**: contact and insurance details
 
-That's it. No database server, no build step, no native modules to compile.
+## Practice workspace (athenahealth-style)
+
+- **Dashboard**: today's visits, checked-in patients, inbox counts, 30-day charges, visit volume chart, recent activity
+- **Schedule**: day view with check-in, video and start-visit actions; book appointments for any patient
+- **Clinical inbox**: patient messages (with AI reply draft), refill requests (approve or deny with allergy and medication context), lab results to review and release (with AI patient comment draft)
+- **Patients**: searchable panel with next visit, last visit and balance
+- **Chart**: banner with allergies, editable problem list, medications, allergies and immunizations; vitals trends; visits; labs (order, receive, review, release); messages; billing
+- **Encounter**: pre-visit AI summary, SOAP note with AI draft and autosave, lab orders, e-prescribing with allergy alerts, E/M coding (99212 to 99215 with telehealth modifier 95) and ICD-10 diagnoses suggested from the chart, **sign and complete** which locks the note, sends the After Visit Summary and creates the invoice and insurance claim
+- **Billing and claims**: charges, collections, insurance and patient A/R, charges by visit level, claim status, post payment, deny and resubmit
+- **Activity log**: every sign-in, chart access and clinical action
+- **Video visit**: WebRTC video with in-call chat, shared by both portals
+
+**Under the hood:** Node.js and Express, bcrypt password hashing, JWT session cookie,
+a JSON-file database (`data/db.json`), WebSockets for live refresh and WebRTC
+signaling. No build step and no native modules.
 
 ---
 
-## Run it
+## Run it locally
+
+Requires **Node.js 18 or newer**.
 
 ```bash
-# 1. install dependencies (first time only)
 npm install
-
-# 2. start the server
 npm start
 ```
 
-Then open **http://localhost:4000** in your browser.
+Open **http://localhost:4000**.
 
-### Demo logins (password: `demo1234`)
+### Demo logins (password `demo1234`)
 
 | Role      | Email                 |
 |-----------|-----------------------|
 | Clinician | `dr.shah@telecare.gd` |
-| Patient   | `marcus@demo.gd`      |
-| Patient   | `jamila@demo.gd`      |
+| Patient   | `marcus@demo.gd` (diabetes and hypertension) |
+| Patient   | `jamila@demo.gd` (hypertension) |
+| Patient   | `ruth@demo.gd` (eczema) |
+| Patient   | `denzil@demo.gd` |
 
-Or click **Register** to create your own patient or clinician account.
+New clinician accounts need the staff code `TELECARE-STAFF` (set `STAFF_CODE` to change it).
+To reset to the demo data, stop the server and delete `data/db.json`.
 
----
+## Try a full visit
 
-## Try a full consultation
-
-1. Open **two** browser windows (a normal one and a private/incognito one, so
-   they have separate logins).
-2. In window A, sign in as the **clinician** (`dr.shah@telecare.gd`).
-3. In window B, sign in as a **patient** (`marcus@demo.gd`) — or register a new
-   patient and book a visit. The new booking appears in the clinician's queue instantly.
-4. Clinician: open the patient from the queue → **Start video consultation**.
-5. Patient: tap the appointment → the video call connects between the two windows.
-6. Allow camera and microphone when the browser asks.
-
----
-
-## Notes on going to production
-
-This is a complete, working application, and a solid foundation. Before using it
-with real patients there are additional, non-trivial steps that any telemedicine
-service needs:
-
-- **HTTPS.** Browsers only allow camera/microphone on `https://` (or `localhost`).
-  For use across devices, serve it behind HTTPS (e.g. a reverse proxy with a TLS
-  certificate, or a tunnel such as ngrok/Cloudflare Tunnel for testing).
-- **A TURN server.** WebRTC connects directly peer-to-peer. On the same machine or
-  LAN this works out of the box; across the public internet, some networks need a
-  TURN relay (e.g. coturn) in addition to the STUN server already configured.
-- **A production database.** The JSON-file store is perfect for a demo or a small
-  pilot. For scale, move to PostgreSQL or similar.
-- **Compliance.** A real health service must handle data protection (in Grenada,
-  the Data Protection Act 2023), consent, audit logging, and, where AI services
-  are used, an appropriate agreement (e.g. a HIPAA Business Associate Agreement).
-- **Clinician licensing, identity verification, and payments.**
-
-I can help build out any of these when you're ready.
-
----
-
-## Project layout
-
-```
-telecare-platform/
-├── server.js        # Express API + WebSocket (auth, appointments, signaling)
-├── db.js            # persistent JSON-file store + demo seed data
-├── package.json
-├── data/
-│   └── db.json      # created on first run; your data lives here
-└── public/
-    ├── index.html   # app shell
-    ├── styles.css   # design system (light + dark)
-    └── app.js       # single-page app: auth, portals, WebRTC video
-```
-
-To reset all data back to the demo seed, stop the server and delete `data/db.json`.
-
----
-
-Telecare Grenada — bringing health to your home.
+1. Open two browser windows (one normal, one private) so they hold separate logins.
+2. Window A: sign in as `dr.shah@telecare.gd`. Window B: sign in as `marcus@demo.gd`.
+3. Patient: **Schedule a visit**, answer the check-in, pick a time, confirm, then **Check in**.
+4. Clinician: the visit appears on the schedule instantly. Click **Start visit**, then **Start video**.
+5. Patient: **Join video visit**. Allow camera and microphone.
+6. Clinician: back on the visit note, use **AI draft**, add a prescription, review the codes, **Sign and complete visit**.
+7. Patient: the After Visit Summary appears under Visits and the statement under Billing.
 
 ---
 
 ## Deploy from GitHub (Render, free)
 
-1. Create a new GitHub repository (e.g. `telecare-platform`) and upload the contents
-   of this folder (everything except `node_modules/`).
-2. Sign in at https://render.com with your GitHub account.
-3. Click **New + → Blueprint**, pick your repo. Render reads `render.yaml` and sets
-   everything up (build `npm install`, start `npm start`, a generated `JWT_SECRET`).
-   (Or **New + → Web Service**, pick the repo, Runtime Node, Build `npm install`,
-   Start `npm start`, Instance type Free.)
-4. Wait for the build to finish. Your platform is live at
-   `https://telecare-grenada.onrender.com` (or similar), over HTTPS, so camera and
-   video work in the browser.
-5. Every time you push to GitHub, Render redeploys automatically.
+1. Create a GitHub repository and upload this folder (everything except `node_modules/`).
+2. Sign in at https://render.com with GitHub.
+3. **New + → Blueprint**, pick the repo. Render reads `render.yaml` (build `npm install`, start `npm start`, generated `JWT_SECRET`).
+4. When the build finishes the platform is live on an `https://…onrender.com` address, so camera and video work.
+5. Every push to GitHub redeploys automatically.
 
-Free-plan notes: the service sleeps after ~15 minutes idle (first visit after that
-takes ~30-60 seconds to wake), and its disk is temporary, so data resets to the demo
-seed on each redeploy or restart. For permanent data, add a Render persistent disk
-(paid) or move to a hosted database.
+Free plan: the service sleeps after about 15 minutes idle (first load then takes 30 to 60
+seconds), and the disk is temporary, so data resets to the demo seed on each restart.
+Add a persistent disk (paid) or a hosted database for permanent data.
+
+---
+
+## Before real patients
+
+This is a complete working application and a strong foundation. A live clinical
+service still needs: a TURN relay for video across restrictive networks; PostgreSQL or
+similar in place of the JSON file; compliance with Grenada's Data Protection Act 2023
+(and a Business Associate Agreement with any AI vendor); real lab, pharmacy and payer
+integrations (HL7 FHIR, e-prescribing, card payments); clinician licensing and identity
+verification; and a clinical safety review of every AI feature. The AI helpers in this
+build are rule-based drafts that a clinician must review.
+
+## Project layout
+
+```
+telecare-platform/
+├── server.js       API, auth, WebSockets, WebRTC signaling
+├── db.js           JSON-file store
+├── seed.js         demo patients, visits, labs, messages, invoices
+├── reference.js    E/M and ICD-10 codes, lab panels and ranges, pharmacies, insurers
+├── render.yaml     Render deploy blueprint
+└── public/
+    ├── index.html  app shell
+    ├── styles.css  design system (light and dark)
+    └── app.js      both portals and video
+```
