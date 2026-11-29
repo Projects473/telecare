@@ -1,5 +1,5 @@
 "use strict";
-/* Telecare Grenada v2 - patient portal (MyChart-style) + practice workspace (athenahealth-style). */
+/* Telecare Grenada v2 - patient portal (MyChart-style) + clinician workspace (athenahealth-style) + front-desk admin console. */
 
 /* ======================= utilities ======================= */
 const $ = (s, r = document) => r.querySelector(s);
@@ -188,9 +188,19 @@ function modal({ title, body, actions = [], wide }) {
   if (!actions.length) foot.remove();
   m.addEventListener('mousedown', e => { if (e.target === m) closeModal(); });
   m.querySelector('[data-x]').onclick = closeModal;
+  labelTables(m);
   document.body.append(m); S.modal = m;
   const f = m.querySelector('.dlg-body input:not([type=checkbox]),.dlg-body textarea,.dlg-body select'); if (f) setTimeout(() => f.focus(), 60);
   return bodyEl;
+}
+/* Copy column headers onto cells so tables can collapse into cards on phones. */
+function labelTables(root) {
+  $$('table.t', root).forEach(t => {
+    const heads = $$('thead th', t).map(th => th.textContent.trim());
+    if (!heads.length) return;
+    t.classList.add('rt');
+    $$('tbody tr', t).forEach(tr => [...tr.children].forEach((td, i) => { if (heads[i]) td.setAttribute('data-label', heads[i]); else td.classList.add('nolabel'); }));
+  });
 }
 function closeModal() { if (S.modal) { S.modal.remove(); S.modal = null; } }
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.modal) closeModal(); });
@@ -214,6 +224,7 @@ function toggleTheme() {
 /* ======================= boot & auth ======================= */
 applyTheme();
 boot();
+if ('serviceWorker' in navigator && location.protocol !== 'file:') window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
 async function boot() {
   try { const { user } = await api('/me'); S.user = user; await startApp(); }
   catch { renderAuth(); }
@@ -240,7 +251,7 @@ function renderAuth() {
     card.append(seg);
     const form = h('<form novalidate></form>');
     if (mode === 'register') {
-      const rs = h(`<div class="seg" style="margin-top:0"><button type="button" data-r="patient" class="${role === 'patient' ? 'on' : ''}">I'm a patient</button><button type="button" data-r="clinician" class="${role === 'clinician' ? 'on' : ''}">I'm a clinician</button></div>`);
+      const rs = h(`<div class="seg" style="margin-top:0"><button type="button" data-r="patient" class="${role === 'patient' ? 'on' : ''}">I'm a patient</button><button type="button" data-r="clinician" class="${role === 'clinician' ? 'on' : ''}">Clinician</button><button type="button" data-r="admin" class="${role === 'admin' ? 'on' : ''}">Front desk</button></div>`);
       rs.querySelectorAll('button').forEach(b => b.onclick = () => { role = b.dataset.r; draw(); });
       form.append(rs);
       form.append(h(`<div class="field"><label for="a_name">Full name</label><input id="a_name" type="text" autocomplete="name" placeholder="e.g. Jamila Charles"></div>`));
@@ -249,6 +260,10 @@ function renderAuth() {
     form.append(h(`<div class="field"><label for="a_pass">Password</label><input id="a_pass" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" placeholder="${mode === 'login' ? 'Your password' : 'At least 6 characters'}"></div>`));
     if (mode === 'register' && role === 'patient') {
       form.append(h(`<div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="a_dob">Date of birth</label><input id="a_dob" type="date"></div><div class="field" style="margin:0"><label for="a_ins">Insurance</label><select id="a_ins">${INSURERS.map(i => `<option>${i}</option>`).join('')}</select></div></div>`));
+    }
+    if (mode === 'register' && role === 'admin') {
+      form.append(h(`<div class="field"><label for="a_title">Job title</label><input id="a_title" type="text" placeholder="e.g. Practice Administrator"></div>`));
+      form.append(h(`<div class="field"><label for="a_code">Practice admin code</label><input id="a_code" type="text" placeholder="Provided by your practice manager"></div>`));
     }
     if (mode === 'register' && role === 'clinician') {
       form.append(h(`<div class="field"><label for="a_spec">Specialty</label><input id="a_spec" type="text" placeholder="e.g. Family Medicine"></div>`));
@@ -263,13 +278,13 @@ function renderAuth() {
         const body = { email: val(form, '#a_email'), password: $('#a_pass', form).value };
         let r;
         if (mode === 'login') r = await api('/login', { body });
-        else r = await api('/register', { body: { ...body, role, name: val(form, '#a_name'), dob: val(form, '#a_dob'), insurer: val(form, '#a_ins'), specialty: val(form, '#a_spec'), staffCode: val(form, '#a_code') } });
+        else r = await api('/register', { body: { ...body, role, name: val(form, '#a_name'), dob: val(form, '#a_dob'), insurer: val(form, '#a_ins'), specialty: val(form, '#a_spec'), title: val(form, '#a_title'), staffCode: val(form, '#a_code') } });
         S.user = r.user; location.hash = ''; await startApp();
       } catch (err) { errBox.append(h(`<div class="err">${esc(err.message)}</div>`)); submit.disabled = false; }
     };
     card.append(form);
     if (mode === 'login') {
-      const hint = h(`<div class="hint"><b>Demo accounts</b> (password <code>demo1234</code>). Click to fill:<br>Clinician <code data-e="dr.shah@telecare.gd">dr.shah@telecare.gd</code><br>Patients <code data-e="marcus@demo.gd">marcus@demo.gd</code> <code data-e="jamila@demo.gd">jamila@demo.gd</code> <code data-e="ruth@demo.gd">ruth@demo.gd</code></div>`);
+      const hint = h(`<div class="hint"><b>Demo accounts</b> (password <code>demo1234</code>). Click to fill:<br>Clinician <code data-e="dr.shah@telecare.gd">dr.shah@telecare.gd</code><br>Front desk <code data-e="admin@telecare.gd">admin@telecare.gd</code><br>Patients <code data-e="marcus@demo.gd">marcus@demo.gd</code> <code data-e="jamila@demo.gd">jamila@demo.gd</code> <code data-e="ruth@demo.gd">ruth@demo.gd</code></div>`);
       hint.querySelectorAll('code[data-e]').forEach(c => c.onclick = () => { $('#a_email').value = c.dataset.e; $('#a_pass').value = 'demo1234'; $('#a_pass').focus(); });
       card.append(hint);
     }
@@ -285,15 +300,18 @@ const NAV = {
     { r: 'profile', l: 'Profile', i: 'user' }],
   clinician: [
     { g: 'Clinical' }, { r: 'dashboard', l: 'Dashboard', i: 'grid' }, { r: 'schedule', l: 'Schedule', i: 'cal', b: 'checkedIn' }, { r: 'inbox', l: 'Inbox', i: 'inbox', b: 'inbox' },
-    { r: 'patients', l: 'Patients', i: 'users' }, { g: 'Practice' }, { r: 'billing', l: 'Billing & claims', i: 'bars' }, { r: 'activity', l: 'Activity log', i: 'clock' }]
+    { r: 'patients', l: 'Patients', i: 'users' }, { g: 'Practice' }, { r: 'billing', l: 'Billing & claims', i: 'bars' }, { r: 'activity', l: 'Activity log', i: 'clock' }],
+  admin: [
+    { g: 'Front desk' }, { r: 'dashboard', l: 'Dashboard', i: 'grid' }, { r: 'schedule', l: 'Scheduling', i: 'cal', b: 'toCheckIn' }, { r: 'patients', l: 'Patients', i: 'users' },
+    { g: 'Practice' }, { r: 'billing', l: 'Billing & claims', i: 'bars', b: 'claimsDenied' }, { r: 'staff', l: 'Staff', i: 'shield' }, { r: 'activity', l: 'Activity log', i: 'clock' }]
 };
-const NAV_ALIAS = { book: 'visits', call: null, chart: 'patients', encounter: 'schedule', messages: null };
+const NAV_ALIAS = { book: 'visits', call: null, chart: 'patients', patient: 'patients', encounter: 'schedule', messages: null };
 function route() {
   const raw = (location.hash || '').replace(/^#\/?/, '');
   const [name, ...rest] = raw.split('/');
   return { name: name || defaultRoute(), param: rest.length ? rest.join('/') : null };
 }
-const defaultRoute = () => S.user && S.user.role === 'clinician' ? 'dashboard' : 'home';
+const defaultRoute = () => S.user && S.user.role !== 'patient' ? 'dashboard' : 'home';
 function go(path) { if (location.hash === '#/' + path) render(); else location.hash = '#/' + path; }
 
 async function startApp() {
@@ -301,16 +319,17 @@ async function startApp() {
   const u = S.user;
   const root = $('#root'); root.innerHTML = '';
   root.append(h(`<header class="bar"><div class="bar-in">
-    <a class="brand" href="#/${defaultRoute()}"><span class="logo">${LOGO}</span><span class="t">Telecare Grenada<span class="sub">${u.role === 'clinician' ? 'Practice workspace' : 'Patient portal'}</span></span></a>
+    <a class="brand" href="#/${defaultRoute()}"><span class="logo">${LOGO}</span><span class="t">Telecare Grenada<span class="sub">${{ clinician: 'Clinician workspace', admin: 'Front desk', patient: 'Patient portal' }[u.role]}</span></span></a>
     <span class="spacer"></span>
     <span class="who"><span class="avatar">${esc(initials(u.name))}</span><span class="nm">${esc(u.name)}</span></span>
     <button class="icon-btn" id="themeBtn" title="Light or dark mode" aria-label="Toggle light or dark mode">${ic('sun', 17)}</button>
     <button class="icon-btn" id="logoutBtn" title="Sign out" aria-label="Sign out">${ic('logout', 17)}</button></div></header>`));
   root.append(h(`<div class="shell"><aside class="side"><nav class="nav" id="nav" aria-label="Main"></nav><div class="side-foot" id="sideFoot"></div></aside><main id="main"></main></div>`));
+  root.append(h(`<nav class="tabbar" id="tabbar" aria-label="Main"></nav>`));
   $('#themeBtn').onclick = toggleTheme;
   $('#logoutBtn').onclick = async () => { try { await api('/logout', { method: 'POST' }); } catch {} cleanupCall(); S.user = null; location.hash = ''; location.reload(); };
-  $('#sideFoot').innerHTML = u.role === 'clinician'
-    ? `<b>${esc(u.name)}</b><br>${esc(u.specialty || 'Clinician')} · Telecare Grenada`
+  $('#sideFoot').innerHTML = u.role === 'clinician' ? `<b>${esc(u.name)}</b><br>${esc(u.specialty || 'Clinician')} · Telecare Grenada`
+    : u.role === 'admin' ? `<b>${esc(u.name)}</b><br>${esc(u.title || 'Practice Administrator')} · Telecare Grenada<br><span class="faint">Scheduling and billing access. Clinical notes are restricted.</span>`
     : `<b>Urgent symptoms?</b><br>For chest pain, trouble breathing or severe bleeding, call <b>911</b> or go to the nearest A&amp;E.`;
   connectWS();
   await refreshSummary();
@@ -329,25 +348,54 @@ function drawNav() {
     nav.append(h(`<a href="#/${n.r}" class="${n.r === active ? 'on' : ''}" ${n.r === active ? 'aria-current="page"' : ''}>${ic(n.i, 19)}<span class="lbl">${esc(n.l)}</span>${b ? `<span class="badge">${b}</span>` : ''}</a>`));
   });
 }
-async function refreshSummary() { try { S.sum = await api('/summary'); } catch {} drawNav(); }
+/* ---------- mobile tab bar + "More" sheet ---------- */
+const TABS = { patient: ['home', 'visits', 'messages', 'results'], clinician: ['dashboard', 'schedule', 'inbox', 'patients'], admin: ['dashboard', 'schedule', 'patients', 'billing'] };
+function navBadge(n) { let b = n.b ? S.sum[n.b] : 0; if (n.b === 'balanceDue') b = b > 0 ? '!' : 0; return b; }
+function activeNav() { const cur = route().name; return NAV_ALIAS[cur] === undefined ? cur : (NAV_ALIAS[cur] || (S.user.role === 'clinician' ? 'inbox' : cur === 'messages' ? 'messages' : 'visits')); }
+function drawTabbar() {
+  const bar = $('#tabbar'); if (!bar || !S.user) return;
+  const items = NAV[S.user.role].filter(n => n.r), main = TABS[S.user.role], act = activeNav();
+  const more = items.filter(n => !main.includes(n.r)), moreBadge = more.some(n => navBadge(n));
+  bar.innerHTML = '';
+  main.map(r => items.find(n => n.r === r)).forEach(n => { const b = navBadge(n); bar.append(h(`<a href="#/${n.r}" class="${n.r === act ? 'on' : ''}">${ic(n.i, 22)}<span>${esc(n.l.replace(' & claims', '').replace('Test results', 'Results'))}</span>${b ? `<i class="badge">${b}</i>` : ''}</a>`)); });
+  const m = h(`<button class="${more.some(n => n.r === act) ? 'on' : ''}" aria-label="More">${ic('grid', 22)}<span>More</span>${moreBadge ? '<i class="badge dotb"></i>' : ''}</button>`);
+  m.onclick = () => openMoreSheet(more);
+  bar.append(m);
+}
+function openMoreSheet(items) {
+  closeModal();
+  const u = S.user;
+  const body = h(`<div><div class="row" style="margin-bottom:12px"><span class="avatar lg">${esc(initials(u.name))}</span><div><b>${esc(u.name)}</b><div class="small muted">${esc(u.role === 'patient' ? u.email : u.role === 'admin' ? (u.title || 'Front desk') : (u.specialty || 'Clinician'))}</div></div></div><div class="list sheetlist"></div></div>`);
+  const l = body.querySelector('.list');
+  items.forEach(n => { const b = navBadge(n); l.append(h(`<a class="li" href="#/${n.r}"><span class="ico">${ic(n.i)}</span><div class="main"><div class="t">${esc(n.l)}</div></div>${b ? `<span class="badge">${b}</span>` : ''}${ic('chev', 16)}</a>`)); });
+  const th = h(`<button class="li"><span class="ico">${ic('sun')}</span><div class="main"><div class="t">Light or dark mode</div></div></button>`); th.onclick = () => { toggleTheme(); };
+  const lo = h(`<button class="li"><span class="ico" style="background:var(--crit-soft);color:var(--crit)">${ic('logout')}</span><div class="main"><div class="t" style="color:var(--crit)">Sign out</div></div></button>`); lo.onclick = () => $('#logoutBtn').click();
+  l.append(th, lo);
+  if (u.role === 'patient') body.append(h(`<div class="callout crit small" style="margin-top:14px">${ic('alert', 16)}<div>For chest pain, trouble breathing or severe bleeding, call <b>911</b>.</div></div>`));
+  l.querySelectorAll('a').forEach(a => a.addEventListener('click', () => closeModal()));
+  modal({ title: 'More', body });
+}
+
+async function refreshSummary() { try { S.sum = await api('/summary'); } catch {} drawNav(); drawTabbar(); }
 
 let renderTok = 0;
 const LIVE = new Set(['home', 'dashboard', 'schedule', 'inbox', 'messages', 'results', 'billing', 'visits', 'activity', 'patients']);
 async function render() {
   if (!S.user) return;
   const { name, param } = route();
-  const views = S.user.role === 'clinician' ? CV : PV;
+  const views = { clinician: CV, admin: AV, patient: PV }[S.user.role];
   const fn = views[name];
   if (!fn) { location.replace('#/' + defaultRoute()); return; }
   if (name !== 'call' && S.call) cleanupCall();
   closeModal();
   const key = name + '/' + (param || ''), changed = key !== S.lastRoute; S.lastRoute = key;
-  drawNav();
+  drawNav(); drawTabbar();
   const tok = ++renderTok, main = $('#main');
   if (changed) main.innerHTML = '<div class="loading">Loading…</div>';
   try {
     const node = await fn(param);
     if (tok !== renderTok || !node) return;
+    labelTables(node);
     main.replaceChildren(node);
     if (changed) window.scrollTo(0, 0);
   } catch (e) {
@@ -373,14 +421,14 @@ function connectWS() {
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
     if (['peer_joined', 'offer', 'answer', 'ice', 'chat', 'hangup', 'peer_left'].includes(m.type)) { if (S.call && S.call.onSignal) S.call.onSignal(m); return; }
-    if (m.type === 'refresh') softRefresh();
+    if (m.type === 'refresh') { if (m.toast) toast(m.toast); softRefresh(); }
   };
   ws.onclose = () => { if (S.user && S.ws === ws) setTimeout(() => { if (S.user) connectWS(); }, 2500); };
 }
 const wsSend = m => { try { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(m)); } catch {} };
 
 /* ======================= shared pieces ======================= */
-const PV = {}, CV = {};
+const PV = {}, CV = {}, AV = {};
 const pageHead = (eyebrow, title, sub, actions) => {
   const e = h(`<div class="pagehead"><div>${eyebrow ? `<span class="eyebrow">${esc(eyebrow)}</span>` : ''}<h1>${esc(title)}</h1>${sub ? `<p class="muted">${sub}</p>` : ''}</div><div class="actions"></div></div>`);
   (actions || []).forEach(a => e.querySelector('.actions').append(a));
@@ -911,7 +959,7 @@ function openInboxItem(it) {
 
 CV.dashboard = async () => {
   const [A, R, Act, T, Rf, L] = await Promise.all([api('/appointments'), api('/reports'), api('/activity'), api('/threads'), api('/refills'), api('/labs')]);
-  const today = A.appointments.filter(a => sameDay(a.start, Date.now()) && a.status !== 'cancelled').sort((a, b) => a.start - b.start);
+  const today = A.appointments.filter(a => a.clinicianId === S.user.id && sameDay(a.start, Date.now()) && a.status !== 'cancelled').sort((a, b) => a.start - b.start);
   const doneToday = today.filter(a => a.status === 'done').length;
   const items = inboxItems(T, Rf, L);
   const kpi = (l, n, s, icon) => h(`<div class="card kpi"><div class="l">${ic(icon, 15)}${esc(l)}</div><div class="n tnum">${n}</div><div class="s">${esc(s)}</div></div>`);
@@ -946,7 +994,7 @@ function scheduleRow(a) {
   const p = a.patient || {};
   const r = h(`<div class="slotrow ${a.status}"><div class="tm">${fmtTime(a.start)}<span>${a.duration} min</span></div>
     <div style="min-width:0"><div class="row" style="gap:8px;flex-wrap:wrap"><a href="#/chart/${p.id}" style="font-weight:650;color:var(--fg);text-decoration:none">${esc(p.name)}</a>${statusPill(a.status)}${a.urgent ? '<span class="pill crit">Urgent</span>' : ''}</div>
-    <div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(ageSex(p))} · ${esc(p.insurer || '')} · ${esc(a.reason)}</div></div><div class="acts"></div></div>`);
+    <div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(ageSex(p))} · ${esc(p.insurer || '')} · ${esc(a.visitType || '')} · ${esc(a.reason)}</div>${a.bookedByRole === 'admin' ? `<div class="small" style="color:var(--info)">${ic('cal', 12)} Booked by ${esc(a.bookedByName)} (front desk)${a.adminNote ? ': ' + esc(a.adminNote) : ''}</div>` : ''}</div><div class="acts"></div></div>`);
   const acts = r.querySelector('.acts');
   if (a.status === 'scheduled') acts.append(btn('Check in', 'btn-ghost btn-sm', async () => { await api('/appointments/' + a.id + '/checkin', { body: { consent: true } }); toast(p.name + ' checked in'); render(); }));
   if (ACTIVE.includes(a.status)) {
@@ -960,7 +1008,7 @@ function scheduleRow(a) {
 CV.schedule = async dayParam => {
   const day = dayParam && /^\d{4}-\d{2}-\d{2}$/.test(dayParam) ? new Date(dayParam + 'T00:00:00') : startOfDay(new Date());
   const { appointments } = await api('/appointments');
-  const list = appointments.filter(a => sameDay(a.start, day)).sort((a, b) => a.start - b.start);
+  const list = appointments.filter(a => a.clinicianId === S.user.id && sameDay(a.start, day) && a.status !== 'cancelled').sort((a, b) => a.start - b.start);
   const counts = {}; list.forEach(a => counts[a.status] = (counts[a.status] || 0) + 1);
   const nav = h('<div class="sched-nav"></div>');
   const shift = n => { const d = new Date(day); d.setDate(d.getDate() + n); go('schedule/' + isoDate(d)); };
@@ -1164,11 +1212,12 @@ function invoiceTable(invoices, withPatient) {
   const w = h(`<div class="table-wrap"><table class="t"><thead><tr><th>Invoice</th><th>Date</th>${withPatient ? '<th>Patient</th>' : ''}<th>Code</th><th class="num">Charge</th><th>Payer</th><th>Claim</th><th class="num">Insurer</th><th class="num">Patient owes</th><th></th></tr></thead><tbody></tbody></table></div>`);
   const tb = w.querySelector('tbody');
   invoices.forEach(i => {
-    const r = h(`<tr><td><b>${esc(i.number)}</b></td><td class="tnum">${fmtDate(i.createdAt)}</td>${withPatient ? `<td><a href="#/chart/${i.patientId}">${esc(i.patientName)}</a></td>` : ''}<td>${esc(i.lines[0].code)}</td><td class="num">${money(i.total)}</td><td>${esc(i.payer)}</td><td>${claimPill(i.claim.status)}</td><td class="num">${money(i.insurerPortion)}</td><td class="num">${i.balance ? money(i.balance) : '<span class="pill good">Paid</span>'}</td><td class="num"></td></tr>`);
+    const r = h(`<tr><td><b>${esc(i.number)}</b></td><td class="tnum">${fmtDate(i.createdAt)}</td>${withPatient ? `<td><a href="#/${S.user.role === 'admin' ? 'patient' : 'chart'}/${i.patientId}">${esc(i.patientName)}</a></td>` : ''}<td>${esc(i.lines[0].code)}</td><td class="num">${money(i.total)}</td><td>${esc(i.payer)}</td><td>${claimPill(i.claim.status)}</td><td class="num">${money(i.insurerPortion)}</td><td class="num">${i.balance ? money(i.balance) : '<span class="pill good">Paid</span>'}</td><td class="num"></td></tr>`);
     const cell = r.lastElementChild;
     const act = (label, action, cls) => cell.append(btn(label, cls || 'btn-ghost btn-sm', async () => { await api('/invoices/' + i.id + '/claim', { body: { action } }); toast('Claim updated'); render(); }));
     if (i.claim.status === 'submitted') { act('Post payment', 'pay', 'btn-primary btn-sm'); act('Deny', 'deny'); }
     if (i.claim.status === 'denied') act('Resubmit', 'resubmit');
+    if (S.user.role === 'admin' && i.status === 'open') cell.append(btn('Record payment', 'btn-ghost btn-sm', () => recordPayment(i)));
     tb.append(r);
   });
   if (!invoices.length) tb.append(h(`<tr><td colspan="${withPatient ? 10 : 9}" class="muted">No invoices</td></tr>`));
@@ -1229,6 +1278,7 @@ CV.encounter = async aid => {
     <div class="sec"><h4>Problems</h4>${(p.conditions || []).map(c => `<div class="kv"><span style="color:var(--fg)">${esc(c.name)}</span><span>${esc(c.code || '')}</span></div>`).join('') || '<p class="muted small">None</p>'}</div>
     <div class="sec"><h4>Medications</h4>${(p.meds || []).map(m => `<div class="kv"><span style="color:var(--fg)">${esc(m.name)} ${esc(m.dose || '')}</span><span>${esc(m.freq || '')}</span></div>`).join('') || '<p class="muted small">None</p>'}</div>
     <div class="sec"><h4>Latest vitals ${v ? '<span class="faint" style="text-transform:none;letter-spacing:0">· ' + fmtDate(v.at) + '</span>' : ''}</h4>${v ? `<div class="kv"><span>Blood pressure</span><b>${v.sys ? v.sys + '/' + v.dia : '-'}</b></div><div class="kv"><span>Pulse</span><b>${v.hr || '-'}</b></div>${v.glucose ? `<div class="kv"><span>Glucose</span><b>${v.glucose} mmol/L</b></div>` : ''}${v.weight ? `<div class="kv"><span>Weight</span><b>${v.weight} kg</b></div>` : ''}` : '<p class="muted small">No readings</p>'}</div>
+    ${a.bookedByRole === 'admin' ? `<div class="sec"><div class="note-box small"><b>Front desk:</b> booked by ${esc(a.bookedByName)}${a.adminNote ? '. ' + esc(a.adminNote) : ''}</div></div>` : ''}
     <div class="sec"><div class="ai"><div class="who">${ic('spark', 13)} Pre-visit summary</div>${esc(a.summary || 'No check-in submitted.')}${Object.keys(a.intake || {}).length ? '<div style="margin-top:8px" class="small">' + Object.entries(a.intake).map(([q, x]) => `<div><span class="muted">${esc(q)}</span> <b>${esc(x)}</b></div>`).join('') + '</div>' : ''}</div></div></div>`);
 
   const headActs = [];
@@ -1343,6 +1393,264 @@ CV.activity = async () => {
     activity.map(e => `<tr><td class="tnum small">${fmtDT(e.at)}</td><td>${esc(e.who)}</td><td><b>${esc(e.action)}</b></td><td class="small muted">${esc(e.detail)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No activity yet</td></tr>'
   }</tbody></table></div></div>`);
   return wrap(pageHead('Compliance', 'Activity log', 'Every sign-in, chart access and clinical action, with who did it and when. Showing the latest 40 events.'), t);
+};
+
+/* ======================= FRONT DESK / ADMIN ======================= */
+const SLOT_START = 12 * 60, SLOT_END = 19 * 60 + 30, VISIT_TYPES = ['Video visit', 'In-person visit', 'Phone visit'];
+const clinName = id => (S.meta.clinicians.find(c => c.id === id) || {}).name || 'Clinician';
+function daySlots(day) { const out = []; for (let m = SLOT_START; m <= SLOT_END; m += 30) { const d = new Date(day); d.setHours(0, 0, 0, 0); d.setMinutes(m); out.push(d.getTime()); } return out; }
+function credBox(title, lines) {
+  return h(`<div class="callout good" style="margin-top:12px">${ic('check', 18)}<div><b>${esc(title)}</b><div class="small" style="margin-top:4px">${lines.map(([k, v]) => `${esc(k)}: <code>${esc(v)}</code>`).join('<br>')}</div><div class="small muted" style="margin-top:6px">Share the temporary password privately. Ask them to change it at first sign-in.</div></div></div>`);
+}
+
+async function bookDialog(pre = {}) {
+  const [{ patients }, { booked }] = await Promise.all([api('/patients'), api('/availability')]);
+  if (!patients.length) { toast('Register a patient first', true); return; }
+  const d0 = pre.start ? new Date(pre.start) : (pre.day ? new Date(pre.day) : new Date());
+  const body = h(`<div>
+    <div class="field"><label for="bd_pt">Patient</label><div class="row" style="gap:8px"><select id="bd_pt" style="flex:1">${patients.map(p => `<option value="${p.id}" ${p.id === pre.patientId ? 'selected' : ''}>${esc(p.name)} · ${esc(p.mrn || '')} · ${esc(p.insurer || '')}</option>`).join('')}</select></div>
+      <button type="button" class="linkbtn small" id="bd_new" style="margin-top:6px">New patient? Register them first</button></div>
+    <div class="frow" style="margin-top:12px">
+      <div class="field" style="margin:0"><label for="bd_cl">Clinician</label><select id="bd_cl">${S.meta.clinicians.map(c => `<option value="${c.id}" ${c.id === pre.clinicianId ? 'selected' : ''}>${esc(c.name)} · ${esc(c.specialty || '')}</option>`).join('')}</select></div>
+      <div class="field" style="margin:0"><label for="bd_type">Visit type</label><select id="bd_type">${VISIT_TYPES.map(t => `<option>${t}</option>`).join('')}</select></div></div>
+    <div class="frow" style="margin-top:12px">
+      <div class="field" style="margin:0"><label for="bd_day">Date</label><input id="bd_day" type="date" value="${isoDate(d0)}" min="${isoDate(new Date())}"></div>
+      <div class="field" style="margin:0"><label for="bd_dur">Length</label><select id="bd_dur">${[15, 20, 30, 40].map(m => `<option value="${m}" ${m === 20 ? 'selected' : ''}>${m} min</option>`).join('')}</select></div></div>
+    <div class="field"><label>Time</label><div class="slots" id="bd_slots" style="margin-top:4px"></div></div>
+    <div class="field"><label for="bd_reason">Reason for visit</label><input id="bd_reason" type="text" placeholder="e.g. Follow-up on blood pressure" value="${esc(pre.reason || '')}"></div>
+    <div class="field"><label for="bd_note">Note to clinician (optional)</label><input id="bd_note" type="text" placeholder="e.g. Prefers afternoons; called from work"></div>
+    <div id="bd_err"></div></div>`);
+  let chosen = pre.start || null;
+  const drawSlots = () => {
+    const box = body.querySelector('#bd_slots'); box.innerHTML = '';
+    const cid = body.querySelector('#bd_cl').value, dv = body.querySelector('#bd_day').value;
+    const slots = dv ? freeSlots(new Date(dv + 'T00:00:00'), booked, cid) : [];
+    if (pre.start && sameDay(pre.start, dv + 'T00:00:00') && !slots.includes(pre.start) && cid === pre.clinicianId) slots.unshift(pre.start);
+    if (!slots.includes(chosen)) chosen = null;
+    slots.forEach(t => { const b = h(`<button type="button" class="slot ${t === chosen ? 'on' : ''}">${fmtTime(t)}</button>`); b.onclick = () => { chosen = t; $$('.slot', box).forEach(x => x.classList.remove('on')); b.classList.add('on'); }; box.append(b); });
+    if (!slots.length) box.append(h(`<p class="muted small">No open times for ${esc(clinName(cid))} on this day.</p>`));
+  };
+  body.querySelector('#bd_cl').onchange = drawSlots; body.querySelector('#bd_day').onchange = drawSlots;
+  body.querySelector('#bd_new').onclick = () => registerPatientDialog(p => bookDialog({ ...pre, patientId: p.id }));
+  drawSlots();
+  modal({ title: 'Book appointment', body, wide: true, actions: [{ label: 'Cancel' }, { label: 'Book and notify clinician', kind: 'btn-primary', icon: 'cal', onClick: async b => {
+    const err = b.querySelector('#bd_err'); err.innerHTML = '';
+    if (!chosen) { err.append(h('<div class="err">Choose a time.</div>')); return false; }
+    try {
+      const { appointment: a } = await api('/appointments', { body: { patientId: val(b, '#bd_pt'), clinicianId: val(b, '#bd_cl'), start: chosen, visitType: val(b, '#bd_type'), duration: val(b, '#bd_dur'), reason: val(b, '#bd_reason') || 'Consultation', category: 'Front desk', adminNote: val(b, '#bd_note') } });
+      toast(`Booked ${a.patient.name} with ${a.clinician.name}, ${dayLabel(a.start)} ${fmtTime(a.start)}. Clinician notified.`);
+      render();
+    } catch (e) { err.append(h(`<div class="err">${esc(e.message)}</div>`)); return false; }
+  } }] });
+}
+
+async function rescheduleDialog(a) {
+  const { booked } = await api('/availability');
+  const others = booked.filter(b => !(b.clinicianId === a.clinicianId && b.start === a.start));
+  const body = h(`<div><p class="muted" style="margin-bottom:12px"><b style="color:var(--fg)">${esc(a.patient.name)}</b>, currently ${esc(dayLabel(a.start))} at ${fmtTime(a.start)} with ${esc(a.clinician.name)}.</p>
+    <div class="frow"><div class="field" style="margin:0"><label for="rs_cl">Clinician</label><select id="rs_cl">${S.meta.clinicians.map(c => `<option value="${c.id}" ${c.id === a.clinicianId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
+    <div class="field" style="margin:0"><label for="rs_day">Date</label><input id="rs_day" type="date" value="${isoDate(Math.max(a.start, Date.now()))}" min="${isoDate(new Date())}"></div></div>
+    <div class="field"><label>New time</label><div class="slots" id="rs_slots"></div></div><div id="rs_err"></div></div>`);
+  let chosen = null;
+  const draw = () => {
+    const box = body.querySelector('#rs_slots'); box.innerHTML = ''; chosen = null;
+    const slots = freeSlots(new Date(val(body, '#rs_day') + 'T00:00:00'), others, val(body, '#rs_cl'));
+    slots.forEach(t => { const b = h(`<button type="button" class="slot">${fmtTime(t)}</button>`); b.onclick = () => { chosen = t; $$('.slot', box).forEach(x => x.classList.remove('on')); b.classList.add('on'); }; box.append(b); });
+    if (!slots.length) box.append(h('<p class="muted small">No open times on this day.</p>'));
+  };
+  body.querySelector('#rs_cl').onchange = draw; body.querySelector('#rs_day').onchange = draw; draw();
+  modal({ title: 'Reschedule', body, wide: true, actions: [{ label: 'Keep current time' }, { label: 'Move appointment', kind: 'btn-primary', onClick: async b => {
+    if (!chosen) { b.querySelector('#rs_err').innerHTML = '<div class="err">Choose a new time.</div>'; return false; }
+    await api('/appointments/' + a.id + '/reschedule', { body: { start: chosen, clinicianId: val(b, '#rs_cl') } });
+    toast('Appointment moved. Patient and clinician notified.'); render();
+  } }] });
+}
+
+function registerPatientDialog(after) {
+  const body = h(`<div>
+    <div class="frow"><div class="field" style="margin:0"><label for="rp_name">Full name</label><input id="rp_name" type="text" autocomplete="off"></div>
+    <div class="field" style="margin:0"><label for="rp_email">Email (portal sign-in)</label><input id="rp_email" type="email" autocomplete="off"></div></div>
+    <div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="rp_dob">Date of birth</label><input id="rp_dob" type="date"></div>
+    <div class="field" style="margin:0"><label for="rp_sex">Sex</label><select id="rp_sex"><option></option><option>Female</option><option>Male</option><option>Other</option></select></div>
+    <div class="field" style="margin:0"><label for="rp_phone">Mobile</label><input id="rp_phone" type="tel" placeholder="(473) 000-0000"></div></div>
+    <div class="field"><label for="rp_addr">Address</label><input id="rp_addr" type="text" placeholder="e.g. Grand Anse, St. George"></div>
+    <div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="rp_ins">Insurance</label><select id="rp_ins">${S.meta.insurers.map(i => `<option>${esc(i)}</option>`).join('')}</select></div>
+    <div class="field" style="margin:0"><label for="rp_pol">Policy number</label><input id="rp_pol" type="text"></div></div><div id="rp_out"></div></div>`);
+  let created = null;
+  modal({ title: 'Register new patient', body, wide: true, actions: [{ label: 'Close', onClick: () => { if (created && after) setTimeout(() => after(created), 0); else render(); } }, { label: 'Register patient', kind: 'btn-primary', icon: 'plus', onClick: async b => {
+    const out = b.querySelector('#rp_out'); out.innerHTML = '';
+    if (created) return false;
+    try {
+      const r = await api('/patients', { body: { name: val(b, '#rp_name'), email: val(b, '#rp_email'), dob: val(b, '#rp_dob'), sex: val(b, '#rp_sex'), phone: val(b, '#rp_phone'), address: val(b, '#rp_addr'), insurer: val(b, '#rp_ins'), policyNo: val(b, '#rp_pol') } });
+      created = r.patient;
+      out.append(credBox(`${r.patient.name} registered as ${r.patient.mrn}`, [['Portal email', r.patient.email], ['Temporary password', r.tempPassword]]));
+      b.querySelectorAll('input,select').forEach(x => x.disabled = true);
+      const foot = S.modal.querySelector('.dlg-foot'); foot.lastElementChild.remove();
+      foot.firstElementChild.querySelector('span').textContent = after ? 'Continue to booking' : 'Done';
+      foot.firstElementChild.className = 'btn btn-primary';
+    } catch (e) { out.append(h(`<div class="err">${esc(e.message)}</div>`)); }
+    return false;
+  } }] });
+}
+
+function recordPayment(i) {
+  const body = h(`<div><div class="kv"><span>${esc(i.number)} · ${esc(i.patientName)}</span><b class="tnum">${money(i.balance)}</b></div>
+    <div class="field"><label for="rpm">Payment method</label><select id="rpm"><option>Cash</option><option>Card at desk</option><option>Bank transfer</option><option>Cheque</option></select></div></div>`);
+  modal({ title: 'Record payment', body, actions: [{ label: 'Cancel' }, { label: 'Record ' + money(i.balance), kind: 'btn-primary', onClick: async b => {
+    await api('/invoices/' + i.id + '/pay', { body: { method: val(b, '#rpm') } }); toast('Payment recorded'); render();
+  } }] });
+}
+
+function adminApptActions(a, box, compact) {
+  const sm = 'btn-ghost btn-sm';
+  if (a.status === 'scheduled') box.append(btn('Check in', compact ? 'btn-primary btn-sm' : sm, async () => { await api('/appointments/' + a.id + '/checkin', { body: { consent: true } }); toast(a.patient.name + ' checked in. ' + a.clinician.name + ' notified.'); render(); }, 'check'));
+  if (['scheduled', 'checked_in'].includes(a.status)) box.append(btn('Reschedule', sm, () => rescheduleDialog(a)));
+  if (ACTIVE.includes(a.status) && a.status !== 'in_progress') box.append(btn('Cancel', sm, async () => {
+    if (!await confirmDialog('Cancel this appointment?', `${a.patient.name}, ${dayLabel(a.start)} at ${fmtTime(a.start)} with ${a.clinician.name}.`, 'Cancel appointment', 'btn-danger')) return;
+    await api('/appointments/' + a.id + '/cancel', { method: 'POST' }); toast('Appointment cancelled'); render();
+  }));
+}
+
+AV.dashboard = async () => {
+  const [A, R, Act] = await Promise.all([api('/appointments'), api('/reports'), api('/activity')]);
+  const today = A.appointments.filter(a => sameDay(a.start, Date.now()) && a.status !== 'cancelled').sort((a, b) => a.start - b.start);
+  const upcoming = A.appointments.filter(a => a.start > Date.now() && ACTIVE.includes(a.status));
+  const kpi = (l, n, s, icon, href) => h(`<a class="card kpi" href="${href}" style="text-decoration:none;color:inherit"><div class="l">${ic(icon, 15)}${esc(l)}</div><div class="n tnum">${n}</div><div class="s">${esc(s)}</div></a>`);
+  const kp = h('<div class="kpis"></div>');
+  kp.append(kpi("Today's appointments", today.length, S.meta.clinicians.length + ' clinicians on today', 'cal', '#/schedule'), kpi('Waiting to check in', today.filter(a => a.status === 'scheduled').length, today.filter(a => a.status === 'checked_in').length + ' checked in', 'check', '#/schedule'),
+    kpi('Booked ahead', upcoming.length, 'Upcoming visits', 'clock', '#/schedule'), kpi('Patient balances', money(R.arPatient), (S.sum.openStatements || 0) + ' open · ' + (S.sum.claimsDenied || 0) + ' denied claims', 'card', '#/billing'));
+  const quick = h('<div class="quick" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))"></div>');
+  const qa = (label, icon, fn) => { const b = h(`<button class="qa"><span class="ico">${ic(icon)}</span>${esc(label)}</button>`); b.onclick = fn; return b; };
+  quick.append(qa('Book appointment', 'cal', () => bookDialog()), qa('Register patient', 'user', () => registerPatientDialog()), qa('Open scheduling board', 'grid', () => go('schedule')), qa('Billing and claims', 'bars', () => go('billing')));
+  const board = card("Today's patients", null, linkAct('Scheduling board', '#/schedule'));
+  const l = h('<div class="list"></div>'); board.append(l);
+  today.forEach(a => {
+    const r = h(`<div class="li"><div class="tm tnum" style="width:70px;font-weight:650">${fmtTime(a.start)}</div><div class="main"><div class="t">${esc(a.patient.name)} ${statusPill(a.status)}</div><div class="sub">${esc(a.clinician.name)} · ${esc(a.visitType)} · ${esc(a.reason)}</div></div><div class="wrapflex acts"></div></div>`);
+    adminApptActions(a, r.querySelector('.acts'), true);
+    l.append(r);
+  });
+  if (!today.length) l.append(emptyState('No appointments today', 'Book one from the scheduling board.'));
+  const prov = card('Clinicians today');
+  const pl = h('<div class="list"></div>'); prov.append(pl);
+  S.meta.clinicians.forEach(c => {
+    const mine = today.filter(a => a.clinicianId === c.id), openN = daySlots(new Date()).filter(t => t > Date.now()).length - mine.filter(a => a.start > Date.now()).length;
+    const r = h(`<div class="li"><span class="avatar">${esc(initials(c.name))}</span><div class="main"><div class="t">${esc(c.name)}</div><div class="sub">${esc(c.specialty || '')} · ${mine.length} booked · ${Math.max(0, openN)} open slots left</div></div></div>`);
+    r.append(btn('Book', 'btn-ghost btn-sm', () => bookDialog({ clinicianId: c.id }), 'plus'));
+    pl.append(r);
+  });
+  const act = card('Recent front-desk activity', null, linkAct('Activity log', '#/activity'));
+  const al = h('<div class="list"></div>'); act.append(al);
+  Act.activity.filter(e => /Booked|Rescheduled|Cancelled|Checked in|Registered|payment|claim/i.test(e.action)).slice(0, 6).forEach(e => al.append(h(`<div class="li"><div class="main"><div class="t" style="font-weight:600">${esc(e.action)}</div><div class="sub">${esc(e.who)}${e.detail ? ' · ' + esc(e.detail) : ''}</div></div><div class="end">${rel(e.at)}</div></div>`)));
+  if (!al.children.length) al.append(emptyState('Nothing yet today'));
+  const g = h('<div class="grid g-main"><div class="stack"></div><div class="stack"></div></div>');
+  g.children[0].append(board); g.children[1].append(prov, act);
+  return wrap(pageHead(longDate(Date.now()), greeting() + ', ' + firstName(S.user), 'Front desk overview for Telecare Grenada.', [btn('Book appointment', 'btn-primary', () => bookDialog(), 'plus')]), kp, quick, g);
+};
+
+AV.schedule = async param => {
+  const day = param && /^\d{4}-\d{2}-\d{2}$/.test(param) ? new Date(param + 'T00:00:00') : startOfDay(new Date());
+  const { appointments } = await api('/appointments');
+  const todays = appointments.filter(a => sameDay(a.start, day) && a.status !== 'cancelled');
+  const shift = n => { const d = new Date(day); d.setDate(d.getDate() + n); go('schedule/' + isoDate(d)); };
+  const nav = h('<div class="sched-nav"></div>');
+  const prev = btn('', 'btn-ghost btn-sm', () => shift(-1), 'back'); prev.setAttribute('aria-label', 'Previous day');
+  const next = btn('', 'btn-ghost btn-sm', () => shift(1), 'chev'); next.setAttribute('aria-label', 'Next day');
+  const pick = h(`<input type="date" value="${isoDate(day)}" aria-label="Go to date" style="width:auto">`); pick.onchange = () => pick.value && go('schedule/' + pick.value);
+  nav.append(prev, btn('Today', 'btn-ghost btn-sm', () => go('schedule/' + isoDate(new Date()))), next, pick);
+
+  const cl = S.meta.clinicians;
+  const grid = h(`<div class="board" style="--cols:${cl.length}"></div>`);
+  grid.append(h('<div class="bh corner"></div>'));
+  cl.forEach(c => grid.append(h(`<div class="bh"><span class="avatar">${esc(initials(c.name))}</span><div><b>${esc(c.name)}</b><div class="small muted">${todays.filter(a => a.clinicianId === c.id).length} booked</div></div></div>`)));
+  daySlots(day).forEach(t => {
+    grid.append(h(`<div class="bt tnum">${fmtTime(t)}</div>`));
+    cl.forEach(c => {
+      const a = todays.find(x => x.clinicianId === c.id && Math.abs(x.start - t) < 30 * 6e4);
+      if (a) {
+        const cell = h(`<div class="bc appt ${a.status}"><div class="bn">${esc(a.patient.name)}</div><div class="bs">${fmtTime(a.start)} · ${esc(a.visitType.replace(' visit', ''))} · ${esc(a.reason)}</div><div class="row" style="gap:6px;margin-top:4px">${statusPill(a.status)}</div><div class="wrapflex acts" style="margin-top:6px"></div></div>`);
+        adminApptActions(a, cell.querySelector('.acts'));
+        grid.append(cell);
+      } else if (t > Date.now() + 10 * 6e4) {
+        const b = h(`<button class="bc open" aria-label="Book ${fmtTime(t)} with ${esc(c.name)}">${ic('plus', 14)} Book</button>`);
+        b.onclick = () => bookDialog({ clinicianId: c.id, start: t });
+        grid.append(b);
+      } else grid.append(h('<div class="bc past"></div>'));
+    });
+  });
+  const legend = h(`<div class="wrapflex small muted" style="margin:0 0 12px">${['scheduled', 'checked_in', 'in_progress', 'done'].map(s => `<span class="row" style="gap:6px"><i class="sw ${s}"></i>${ST[s][0]}</span>`).join('')}<span>· Click an open slot to book. Bookings appear on the clinician's schedule instantly.</span></div>`);
+  return wrap(pageHead('Scheduling board', longDate(day), todays.length + ' appointment' + (todays.length === 1 ? '' : 's') + ' across ' + cl.length + ' clinicians', [nav, btn('Book appointment', 'btn-primary', () => bookDialog({ day }), 'plus')]),
+    legend, (() => { const w = h('<div class="card board-wrap"></div>'); w.append(grid); return w; })());
+};
+
+AV.patients = async () => {
+  const { patients } = await api('/patients');
+  const search = h(`<input type="search" placeholder="Search name, MRN or phone" aria-label="Search patients" style="max-width:300px">`);
+  const tb = h(`<div class="card"><div class="table-wrap"><table class="t"><thead><tr><th>Patient</th><th>Date of birth</th><th>Phone</th><th>Insurance</th><th>Next visit</th><th class="num">Balance</th><th></th></tr></thead><tbody></tbody></table></div></div>`);
+  const body = tb.querySelector('tbody');
+  const draw = q => {
+    body.innerHTML = '';
+    patients.filter(p => !q || (p.name + ' ' + (p.mrn || '') + ' ' + (p.phone || '')).toLowerCase().includes(q.toLowerCase())).forEach(p => {
+      const r = h(`<tr class="click"><td><div class="row"><span class="avatar">${esc(initials(p.name))}</span><div><b>${esc(p.name)}</b><div class="small faint">${esc(p.mrn || '')}</div></div></div></td><td class="tnum">${p.dob ? fmtDate(p.dob) : '-'}</td><td class="tnum">${esc(p.phone || '-')}</td><td>${esc(p.insurer || '')}</td>
+        <td class="small">${p.nextVisit ? esc(dayLabel(p.nextVisit)) + ', ' + fmtTime(p.nextVisit) : '<span class="faint">None booked</span>'}</td><td class="num">${p.balance ? money(p.balance) : '<span class="faint">-</span>'}</td><td class="num"></td></tr>`);
+      r.lastElementChild.append(btn('Book', 'btn-ghost btn-sm', () => bookDialog({ patientId: p.id }), 'cal'));
+      r.onclick = () => go('patient/' + p.id);
+      body.append(r);
+    });
+    if (!body.children.length) body.append(h('<tr><td colspan="7" class="muted">No patients match that search.</td></tr>'));
+  };
+  search.oninput = () => draw(search.value.trim()); draw('');
+  return wrap(pageHead('Registration', 'Patients', patients.length + ' registered patients.', [search, btn('Register patient', 'btn-primary', () => registerPatientDialog(), 'plus')]), tb);
+};
+
+AV.patient = async pid => {
+  const [{ patient: p }, { appointments }, { invoices }] = await Promise.all([api('/patients/' + pid), api('/appointments'), api('/invoices')]);
+  const appts = appointments.filter(a => a.patientId === pid).sort((a, b) => b.start - a.start);
+  const inv = invoices.filter(i => i.patientId === pid);
+  const banner = h(`<div class="card banner"><span class="avatar lg">${esc(initials(p.name))}</span><div style="flex:1;min-width:220px"><h2>${esc(p.name)}</h2>
+    <div class="facts"><span><b>${esc(p.mrn || '-')}</b> MRN</span><span><b>${p.dob ? fmtDate(p.dob) : '-'}</b> ${p.dob ? '(' + esc(ageSex(p)) + ')' : ''}</span><span><b>${esc(p.insurer || '-')}</b></span><span><b>${esc(p.phone || '-')}</b></span></div></div><div class="actions row"></div></div>`);
+  banner.querySelector('.actions').append(btn('Book appointment', 'btn-primary btn-sm', () => bookDialog({ patientId: p.id }), 'cal'));
+  const f = h(`<form class="card card-pad"><h3 style="margin-bottom:12px">Registration details</h3>
+    <div class="frow"><div class="field" style="margin:0"><label for="ap_name">Full name</label><input id="ap_name" value="${esc(p.name)}"></div><div class="field" style="margin:0"><label for="ap_dob">Date of birth</label><input id="ap_dob" type="date" value="${esc(p.dob || '')}"></div>
+    <div class="field" style="margin:0"><label for="ap_phone">Mobile</label><input id="ap_phone" type="tel" value="${esc(p.phone || '')}"></div></div>
+    <div class="field"><label for="ap_addr">Address</label><input id="ap_addr" value="${esc(p.address || '')}"></div>
+    <div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="ap_ins">Insurance</label><select id="ap_ins">${S.meta.insurers.map(i => `<option ${i === p.insurer ? 'selected' : ''}>${esc(i)}</option>`).join('')}</select></div>
+    <div class="field" style="margin:0"><label for="ap_pol">Policy number</label><input id="ap_pol" value="${esc(p.policyNo || '')}"></div><div class="field" style="margin:0"><label>Portal email</label><input value="${esc(p.email)}" disabled></div></div>
+    <div style="margin-top:14px"><button class="btn btn-primary" type="submit">Save details</button> <span class="small muted" style="margin-left:8px">Clinical records are only visible to clinicians.</span></div></form>`);
+  f.onsubmit = async e => { e.preventDefault(); try { await api('/patients/' + pid, { method: 'PATCH', body: { name: val(f, '#ap_name'), dob: val(f, '#ap_dob'), phone: val(f, '#ap_phone'), address: val(f, '#ap_addr'), insurer: val(f, '#ap_ins'), policyNo: val(f, '#ap_pol') } }); toast('Details saved'); render(); } catch (err) { toast(err.message, true); } };
+  const ap = card('Appointments');
+  const al = h('<div class="list"></div>'); ap.append(al);
+  appts.forEach(a => { const r = h(`<div class="li"><div class="main"><div class="t">${esc(fmtDT(a.start))} ${statusPill(a.status)}</div><div class="sub">${esc(a.clinician.name)} · ${esc(a.visitType)} · ${esc(a.reason)}${a.bookedByName ? ' · booked by ' + esc(a.bookedByName) : ''}</div></div><div class="wrapflex acts"></div></div>`); adminApptActions(a, r.querySelector('.acts')); al.append(r); });
+  if (!appts.length) al.append(emptyState('No appointments yet'));
+  return wrap(h(`<a class="linkbtn" href="#/patients" style="display:inline-flex;align-items:center;gap:4px;margin-bottom:12px">${ic('back', 15)} Patients</a>`), banner, h('<div style="height:16px"></div>'),
+    (() => { const g = h('<div class="grid g2"></div>'); g.append(f, ap); return g; })(), h('<div style="height:16px"></div>'), card('Statements', invoiceTable(inv, false)));
+};
+
+AV.billing = p => CV.billing(p);
+AV.activity = () => CV.activity();
+AV.staff = async () => {
+  const { staff } = await api('/staff');
+  const t = h(`<div class="card"><div class="table-wrap"><table class="t"><thead><tr><th>Name</th><th>Role</th><th>Email</th><th>Today</th><th>Since</th><th></th></tr></thead><tbody>${staff.map(u => `<tr><td><div class="row"><span class="avatar">${esc(initials(u.name))}</span><b>${esc(u.name)}</b></div></td>
+    <td>${u.role === 'clinician' ? `<span class="pill accent">Clinician</span> <span class="small muted">${esc(u.specialty || '')}</span>` : `<span class="pill info">Front desk</span> <span class="small muted">${esc(u.title || '')}</span>`}</td>
+    <td class="small">${esc(u.email)}</td><td class="tnum">${u.today == null ? '-' : u.today + ' appts'}</td><td class="small">${fmtDate(u.createdAt)}</td><td class="num" data-u="${u.id}"></td></tr>`).join('')}</tbody></table></div></div>`);
+  staff.filter(u => u.role === 'clinician').forEach(u => t.querySelector(`td[data-u="${u.id}"]`).append(btn('Book', 'btn-ghost btn-sm', () => bookDialog({ clinicianId: u.id }), 'cal')));
+  const add = () => {
+    const body = h(`<div><div class="seg" style="margin:0 0 12px"><button type="button" class="on" data-r="clinician">Clinician</button><button type="button" data-r="admin">Front desk</button></div>
+      <div class="frow"><div class="field" style="margin:0"><label for="sf_name">Full name</label><input id="sf_name"></div><div class="field" style="margin:0"><label for="sf_email">Email</label><input id="sf_email" type="email"></div></div>
+      <div class="field"><label for="sf_spec" id="sf_lbl">Specialty</label><input id="sf_spec" placeholder="e.g. Paediatrics"></div><div id="sf_out"></div></div>`);
+    let role = 'clinician', done = false;
+    body.querySelectorAll('.seg button').forEach(b => b.onclick = () => { role = b.dataset.r; body.querySelectorAll('.seg button').forEach(x => x.classList.toggle('on', x === b)); body.querySelector('#sf_lbl').textContent = role === 'clinician' ? 'Specialty' : 'Job title'; });
+    modal({ title: 'Add staff account', body, actions: [{ label: 'Close', onClick: () => { if (done) { api('/meta').then(m => { S.meta = m; render(); }); } } }, { label: 'Create account', kind: 'btn-primary', onClick: async b => {
+      if (done) return false;
+      const out = b.querySelector('#sf_out'); out.innerHTML = '';
+      try {
+        const r = await api('/staff', { body: { role, name: val(b, '#sf_name'), email: val(b, '#sf_email'), specialty: val(b, '#sf_spec'), title: val(b, '#sf_spec') } });
+        done = true; out.append(credBox(r.user.name + ' added', [['Email', r.user.email], ['Temporary password', r.tempPassword]]));
+        S.modal.querySelector('.dlg-foot').lastElementChild.remove();
+      } catch (e) { out.append(h(`<div class="err">${esc(e.message)}</div>`)); }
+      return false;
+    } }] });
+  };
+  return wrap(pageHead('Practice', 'Staff', 'Clinicians and front-desk accounts.', [btn('Add staff', 'btn-primary', add, 'plus')]), t);
 };
 
 /* ======================= VIDEO VISIT (WebRTC) ======================= */

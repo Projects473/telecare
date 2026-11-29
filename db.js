@@ -10,7 +10,7 @@ const crypto = require('crypto');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const COLS = ['users', 'appointments', 'prescriptions', 'callmsgs', 'threads', 'labs', 'refills', 'invoices', 'audit'];
-const SCHEMA = 2;
+const SCHEMA = 3;
 
 const id = p => p + '_' + crypto.randomBytes(6).toString('hex');
 let db = null;

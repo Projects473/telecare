@@ -1,6 +1,6 @@
 /*
  * Telecare Grenada — telemedicine platform server (v2).
- * Patient portal (MyChart-style) + practice workspace (athenahealth-style).
+ * Patient portal (MyChart-style) + clinician workspace (athenahealth-style) + front-desk admin console.
  * Express REST API, JWT cookie auth, WebSocket for live updates, chat and WebRTC signaling.
  */
 const path = require('path');
@@ -16,6 +16,7 @@ const REF = require('./reference');
 const PORT = process.env.PORT || 4000;
 const JWT_SECRET = process.env.JWT_SECRET || 'telecare-dev-secret-change-me';
 const STAFF_CODE = process.env.STAFF_CODE || 'TELECARE-STAFF';
+const ADMIN_CODE = process.env.ADMIN_CODE || 'TELECARE-ADMIN';
 const DAY = 864e5;
 
 const app = express();
@@ -45,14 +46,23 @@ function auth(req, res, next) {
 }
 const clinicianOnly = (req, res, next) => req.user.role === 'clinician' ? next() : res.status(403).json({ error: 'Clinician access only' });
 const patientOnly = (req, res, next) => req.user.role === 'patient' ? next() : res.status(403).json({ error: 'Patient access only' });
-const canSeePatient = (u, pid) => u.role === 'clinician' || u.id === pid;
+const adminOnly = (req, res, next) => req.user.role === 'admin' ? next() : res.status(403).json({ error: 'Administrator access only' });
+const noAdmin = (req, res, next) => req.user.role !== 'admin' ? next() : res.status(403).json({ error: 'Clinical records are not available to front-desk accounts' });
+const staffOnly = (req, res, next) => req.user.role !== 'patient' ? next() : res.status(403).json({ error: 'Staff access only' });
+const canSeePatient = (u, pid) => u.role !== 'patient' || u.id === pid;
+/* Front-desk staff see demographics and scheduling only (minimum necessary), never clinical content. */
+const CLINICAL = ['conditions', 'allergies', 'meds', 'immunizations', 'vitals'];
+const adminPatient = p => { const o = publicUser(p); CLINICAL.forEach(k => delete o[k]); return o; };
 const isSelfPay = p => /self|out of pocket/i.test((p && p.insurer) || 'Self-pay');
 
 /* ---------------- views ---------------- */
-function apptView(a) {
-  return { ...a, patient: brief(db.get('users', a.patientId)), clinician: brief(db.get('users', a.clinicianId)),
+function apptView(a, viewer) {
+  const p = db.get('users', a.patientId);
+  const v = { ...a, patient: { ...brief(p), phone: p && p.phone, email: p && p.email }, clinician: brief(db.get('users', a.clinicianId)), bookedByName: a.bookedBy ? nameOf(a.bookedBy) : null,
     prescriptions: db.filter('prescriptions', r => r.appointmentId === a.id),
     labs: db.filter('labs', l => l.appointmentId === a.id) };
+  if (viewer && viewer.role === 'admin') ['note', 'intake', 'summary', 'prescriptions', 'labs', 'dx', 'avs', 'instructions'].forEach(k => delete v[k]);
+  return v;
 }
 const labView = l => ({ ...l, patientName: nameOf(l.patientId), orderedByName: nameOf(l.orderedBy) });
 function threadView(t, me) {
@@ -72,7 +82,7 @@ function notify(uid, payload) {
   const msg = JSON.stringify(payload || { type: 'refresh' });
   for (const ws of set) { try { if (ws.readyState === 1) ws.send(msg); } catch {} }
 }
-const notifyClinicians = p => db.filter('users', u => u.role === 'clinician').forEach(c => notify(c.id, p));
+const notifyClinicians = p => db.filter('users', u => u.role !== 'patient').forEach(c => notify(c.id, p)); // all staff: clinicians + admins
 const ping = (...uids) => uids.forEach(u => u && notify(u, { type: 'refresh' }));
 
 /* ================= AUTH ================= */
@@ -83,14 +93,16 @@ app.post('/api/register', (req, res) => {
   if (!/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ error: 'Enter a valid email address' });
   if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
   if (db.userByEmail(email)) return res.status(409).json({ error: 'An account with that email already exists' });
-  const role = b.role === 'clinician' ? 'clinician' : 'patient';
+  const role = ['clinician', 'admin'].includes(b.role) ? b.role : 'patient';
   if (role === 'clinician' && str(b.staffCode) !== STAFF_CODE) return res.status(403).json({ error: 'Clinician accounts need the practice staff code' });
+  if (role === 'admin' && str(b.staffCode) !== ADMIN_CODE) return res.status(403).json({ error: 'Administrator accounts need the practice admin code' });
   const user = { id: db.id('u'), role, email, name, passHash: bcrypt.hashSync(password, 10), createdAt: Date.now() };
   if (role === 'patient') Object.assign(user, {
     mrn: 'TG-' + (10600 + db.filter('users', u => u.role === 'patient').length + 1), dob: str(b.dob, 10), sex: str(b.sex, 20), phone: str(b.phone, 40),
     insurer: REF.INSURERS.includes(b.insurer) ? b.insurer : 'Self-pay', address: '', conditions: [], allergies: [], meds: [], immunizations: [], vitals: []
   });
-  else Object.assign(user, { specialty: str(b.specialty, 80) || 'General Practice', credentials: str(b.credentials, 20) });
+  else if (role === 'clinician') Object.assign(user, { specialty: str(b.specialty, 80) || 'General Practice', credentials: str(b.credentials, 20) });
+  else Object.assign(user, { title: str(b.title, 80) || 'Practice Administrator' });
   db.insert('users', user);
   db.log(user.id, 'Created account', role);
   setAuthCookie(res, sign(user), req);
@@ -128,15 +140,25 @@ app.get('/api/summary', auth, (req, res) => {
       upcoming: db.filter('appointments', a => a.patientId === me.id && ['scheduled', 'checked_in', 'in_progress'].includes(a.status)).length
     });
   }
+  if (me.role === 'admin') {
+    const today = new Date(); today.setHours(0, 0, 0, 0); const t0 = today.getTime(), t1 = t0 + DAY;
+    const todays = db.filter('appointments', a => a.start >= t0 && a.start < t1 && a.status !== 'cancelled');
+    const inv = db.all('invoices');
+    return res.json({
+      today: todays.length, toCheckIn: todays.filter(a => a.status === 'scheduled').length, checkedIn: todays.filter(a => a.status === 'checked_in').length,
+      claimsDenied: inv.filter(i => i.claim.status === 'denied').length, claimsPending: inv.filter(i => i.claim.status === 'submitted').length,
+      openStatements: inv.filter(i => i.status === 'open').length
+    });
+  }
   const unread = db.filter('threads', t => t.unread && t.unread[me.id]).length;
   const refills = db.filter('refills', r => r.status === 'pending').length;
   const results = db.filter('labs', l => l.status === 'resulted').length;
   res.json({ unreadMessages: unread, pendingRefills: refills, resultsToReview: results, inbox: unread + refills + results,
-    checkedIn: db.filter('appointments', a => a.status === 'checked_in').length });
+    checkedIn: db.filter('appointments', a => a.status === 'checked_in' && a.clinicianId === me.id).length });
 });
 
 /* ================= PATIENTS ================= */
-app.get('/api/patients', auth, clinicianOnly, (req, res) => {
+app.get('/api/patients', auth, staffOnly, (req, res) => {
   const now = Date.now();
   const list = db.filter('users', u => u.role === 'patient').map(p => {
     const appts = db.filter('appointments', a => a.patientId === p.id);
@@ -152,7 +174,25 @@ app.get('/api/patients', auth, clinicianOnly, (req, res) => {
 app.get('/api/patients/:id', auth, (req, res) => {
   const p = db.get('users', req.params.id);
   if (!p || p.role !== 'patient' || !canSeePatient(req.user, p.id)) return res.status(404).json({ error: 'Patient not found' });
-  res.json({ patient: publicUser(p) });
+  res.json({ patient: req.user.role === 'admin' ? adminPatient(p) : publicUser(p) });
+});
+
+/* Front desk registers a new patient. A temporary password is returned so staff can hand it over. */
+app.post('/api/patients', auth, staffOnly, (req, res) => {
+  const b = req.body || {};
+  const name = str(b.name, 120), email = str(b.email, 200);
+  if (!name) return res.status(400).json({ error: 'Enter the patient\'s full name' });
+  if (!/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ error: 'Enter a valid email address for the patient portal' });
+  if (db.userByEmail(email)) return res.status(409).json({ error: 'A patient with that email is already registered' });
+  const temp = 'tc-' + Math.random().toString(36).slice(2, 8);
+  const mrnNext = 10600 + db.filter('users', u => u.role === 'patient').length + 1;
+  const user = db.insert('users', { id: db.id('u'), role: 'patient', email, name, passHash: bcrypt.hashSync(temp, 10), createdAt: Date.now(), registeredBy: req.user.id,
+    mrn: 'TG-' + mrnNext, dob: str(b.dob, 10), sex: str(b.sex, 20), phone: str(b.phone, 40), address: str(b.address, 160),
+    insurer: REF.INSURERS.includes(b.insurer) ? b.insurer : 'Self-pay', policyNo: str(b.policyNo, 40),
+    conditions: [], allergies: [], meds: [], immunizations: [], vitals: [] });
+  db.log(req.user.id, 'Registered patient', name + ' (' + user.mrn + ')');
+  notifyClinicians({ type: 'refresh' });
+  res.json({ patient: adminPatient(user), tempPassword: temp });
 });
 
 app.get('/api/patients/:id/chart', auth, clinicianOnly, (req, res) => {
@@ -186,13 +226,17 @@ app.patch('/api/patients/:id', auth, (req, res) => {
   }
   ['phone', 'address', 'dob', 'sex'].forEach(f => { if (b[f] != null) patch[f] = str(b[f], 160); });
   if (b.insurer != null && REF.INSURERS.includes(b.insurer)) patch.insurer = b.insurer;
+  if (b.policyNo != null) patch.policyNo = str(b.policyNo, 40);
+  if (req.user.role === 'admin' && b.name) patch.name = str(b.name, 120);
   db.update('users', p.id, patch);
-  db.log(req.user.id, req.user.role === 'clinician' ? 'Updated chart' : 'Updated profile', p.name);
-  ping(p.id);
-  res.json({ patient: publicUser(db.get('users', p.id)) });
+  db.log(req.user.id, { clinician: 'Updated chart', admin: 'Updated registration', patient: 'Updated profile' }[req.user.role], p.name);
+  ping(p.id); notifyClinicians({ type: 'refresh' });
+  const out = db.get('users', p.id);
+  res.json({ patient: req.user.role === 'admin' ? adminPatient(out) : publicUser(out) });
 });
 
 app.post('/api/patients/:id/vitals', auth, (req, res) => {
+  if (req.user.role === 'admin') return res.status(403).json({ error: 'Clinical staff only' });
   const p = db.get('users', req.params.id);
   if (!p || p.role !== 'patient' || !canSeePatient(req.user, p.id)) return res.status(404).json({ error: 'Patient not found' });
   const n = (v, lo, hi) => { const x = Number(v); return Number.isFinite(x) && x >= lo && x <= hi ? x : null; };
@@ -218,13 +262,13 @@ app.get('/api/availability', auth, (req, res) => {
 
 app.get('/api/appointments', auth, (req, res) => {
   const me = req.user;
-  const list = me.role === 'clinician' ? db.all('appointments') : db.filter('appointments', a => a.patientId === me.id);
-  res.json({ appointments: list.slice().sort((a, b) => a.start - b.start).map(apptView) });
+  const list = me.role === 'patient' ? db.filter('appointments', a => a.patientId === me.id) : db.all('appointments');
+  res.json({ appointments: list.slice().sort((a, b) => a.start - b.start).map(a => apptView(a, me)) });
 });
 app.get('/api/appointments/:id', auth, (req, res) => {
   const a = db.get('appointments', req.params.id);
   if (!a || (req.user.role === 'patient' && a.patientId !== req.user.id)) return res.status(404).json({ error: 'Appointment not found' });
-  res.json({ appointment: apptView(a) });
+  res.json({ appointment: apptView(a, req.user) });
 });
 
 app.post('/api/appointments', auth, (req, res) => {
@@ -232,21 +276,44 @@ app.post('/api/appointments', auth, (req, res) => {
   const patientId = me.role === 'patient' ? me.id : b.patientId;
   const patient = db.get('users', patientId);
   if (!patient || patient.role !== 'patient') return res.status(400).json({ error: 'Choose a patient' });
-  const clin = db.get('users', b.clinicianId) || db.find('users', u => u.role === 'clinician');
+  const clin = db.get('users', b.clinicianId) || (me.role === 'clinician' ? me : db.find('users', u => u.role === 'clinician'));
   if (!clin || clin.role !== 'clinician') return res.status(400).json({ error: 'No clinician available' });
   const start = Number(b.start);
   if (!Number.isFinite(start) || start < Date.now() - 5 * 6e4) return res.status(400).json({ error: 'Choose a time in the future' });
   if (db.find('appointments', a => a.clinicianId === clin.id && a.status !== 'cancelled' && Math.abs(a.start - start) < 30 * 6e4))
     return res.status(409).json({ error: 'That time was just taken. Please choose another.' });
   const a = db.insert('appointments', {
-    id: db.id('a'), patientId, clinicianId: clin.id, start, duration: 20, visitType: 'Video visit',
+    id: db.id('a'), patientId, clinicianId: clin.id, start, duration: [15, 20, 30, 40].includes(Number(b.duration)) ? Number(b.duration) : 20,
+    visitType: ['Video visit', 'In-person visit', 'Phone visit'].includes(b.visitType) ? b.visitType : 'Video visit', bookedBy: me.id, bookedByRole: me.role, adminNote: str(b.adminNote, 500),
     reason: str(b.reason, 300) || 'Consultation', category: str(b.category, 60) || 'General',
     intake: (b.intake && typeof b.intake === 'object') ? b.intake : {}, summary: str(b.summary, 3000), urgent: !!b.urgent,
     status: 'scheduled', note: '', instructions: '', emCode: null, dx: [], followUp: '', avs: null, invoiceId: null, createdAt: Date.now(), completedAt: null
   });
-  db.log(me.id, 'Booked appointment', patient.name + ', ' + new Date(start).toISOString());
+  db.log(me.id, 'Booked appointment', patient.name + ' with ' + clin.name + ', ' + new Date(start).toISOString());
   ping(patient.id); notifyClinicians({ type: 'refresh' });
-  res.json({ appointment: apptView(a) });
+  if (me.id !== clin.id) notify(clin.id, { type: 'refresh', toast: 'New appointment: ' + patient.name + ', booked by ' + me.name, at: start });
+  res.json({ appointment: apptView(a, me) });
+});
+
+/* Staff move an appointment to a new time and/or clinician. */
+app.post('/api/appointments/:id/reschedule', auth, staffOnly, (req, res) => {
+  const a = db.get('appointments', req.params.id); if (!a) return res.status(404).json({ error: 'Appointment not found' });
+  if (!['scheduled', 'checked_in'].includes(a.status)) return res.status(400).json({ error: 'Only upcoming visits can be rescheduled' });
+  const b = req.body || {};
+  const clin = b.clinicianId ? db.get('users', b.clinicianId) : db.get('users', a.clinicianId);
+  if (!clin || clin.role !== 'clinician') return res.status(400).json({ error: 'Choose a clinician' });
+  const start = Number(b.start);
+  if (!Number.isFinite(start) || start < Date.now() - 5 * 6e4) return res.status(400).json({ error: 'Choose a time in the future' });
+  if (db.find('appointments', x => x.id !== a.id && x.clinicianId === clin.id && x.status !== 'cancelled' && Math.abs(x.start - start) < 30 * 6e4))
+    return res.status(409).json({ error: 'That time is already booked for ' + clin.name });
+  const prevClin = a.clinicianId, prevStart = a.start;
+  db.update('appointments', a.id, { start, clinicianId: clin.id, status: 'scheduled', rescheduledAt: Date.now(), rescheduledBy: req.user.id });
+  const pn = nameOf(a.patientId);
+  db.log(req.user.id, 'Rescheduled appointment', pn + ' to ' + new Date(start).toISOString() + ' with ' + clin.name);
+  ping(a.patientId); notifyClinicians({ type: 'refresh' });
+  notify(clin.id, { type: 'refresh', toast: 'Appointment moved: ' + pn + ', by ' + req.user.name });
+  if (prevClin !== clin.id) notify(prevClin, { type: 'refresh', toast: pn + ' was moved to ' + clin.name });
+  res.json({ appointment: apptView(a, req.user), prevStart });
 });
 
 function ownAppt(req, res) {
@@ -265,7 +332,8 @@ app.post('/api/appointments/:id/checkin', auth, (req, res) => {
   db.update('appointments', a.id, { status: 'checked_in', checkedInAt: Date.now(), consentAt: Date.now() });
   db.log(req.user.id, 'Checked in', p.name);
   ping(a.patientId); notifyClinicians({ type: 'refresh' });
-  res.json({ appointment: apptView(a) });
+  if (req.user.id !== a.clinicianId) notify(a.clinicianId, { type: 'refresh', toast: p.name + ' is checked in and ready' });
+  res.json({ appointment: apptView(a, req.user) });
 });
 app.post('/api/appointments/:id/cancel', auth, (req, res) => {
   const a = ownAppt(req, res); if (!a) return;
@@ -273,7 +341,8 @@ app.post('/api/appointments/:id/cancel', auth, (req, res) => {
   db.update('appointments', a.id, { status: 'cancelled', cancelledAt: Date.now() });
   db.log(req.user.id, 'Cancelled appointment', nameOf(a.patientId));
   ping(a.patientId); notifyClinicians({ type: 'refresh' });
-  res.json({ appointment: apptView(a) });
+  if (req.user.id !== a.clinicianId) notify(a.clinicianId, { type: 'refresh', toast: 'Cancelled: ' + nameOf(a.patientId) + ', ' + new Date(a.start).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: process.env.TZ || 'America/Grenada' }) });
+  res.json({ appointment: apptView(a, req.user) });
 });
 app.patch('/api/appointments/:id', auth, clinicianOnly, (req, res) => {
   const a = ownAppt(req, res); if (!a) return;
@@ -343,20 +412,20 @@ app.delete('/api/prescriptions/:id', auth, clinicianOnly, (req, res) => {
   const r = db.get('prescriptions', req.params.id); if (!r) return res.status(404).json({ error: 'Not found' });
   db.remove('prescriptions', r.id); ping(r.patientId); res.json({ ok: true });
 });
-app.get('/api/prescriptions', auth, (req, res) => {
+app.get('/api/prescriptions', auth, noAdmin, (req, res) => {
   const pid = req.user.role === 'patient' ? req.user.id : req.query.patientId;
   res.json({ prescriptions: db.filter('prescriptions', r => !pid || r.patientId === pid).sort((a, b) => b.createdAt - a.createdAt) });
 });
 
 /* ================= LABS ================= */
-app.get('/api/labs', auth, (req, res) => {
+app.get('/api/labs', auth, noAdmin, (req, res) => {
   const me = req.user;
   const list = me.role === 'patient'
     ? db.filter('labs', l => l.patientId === me.id && l.status === 'released')
     : db.filter('labs', l => !req.query.patientId || l.patientId === req.query.patientId);
   res.json({ labs: list.sort((a, b) => (b.releasedAt || b.resultedAt || b.orderedAt) - (a.releasedAt || a.resultedAt || a.orderedAt)).map(labView) });
 });
-app.get('/api/labs/:id', auth, (req, res) => {
+app.get('/api/labs/:id', auth, noAdmin, (req, res) => {
   const l = db.get('labs', req.params.id);
   if (!l || (req.user.role === 'patient' && (l.patientId !== req.user.id || l.status !== 'released'))) return res.status(404).json({ error: 'Result not found' });
   res.json({ lab: labView(l) });
@@ -393,7 +462,7 @@ app.post('/api/labs/:id/viewed', auth, patientOnly, (req, res) => {
 });
 
 /* ================= MESSAGES ================= */
-app.get('/api/threads', auth, (req, res) => {
+app.get('/api/threads', auth, noAdmin, (req, res) => {
   const me = req.user;
   const list = me.role === 'patient' ? db.filter('threads', t => t.patientId === me.id)
     : db.filter('threads', t => !req.query.patientId || t.patientId === req.query.patientId);
@@ -404,12 +473,12 @@ function ownThread(req, res) {
   if (!t || (req.user.role === 'patient' && t.patientId !== req.user.id)) { res.status(404).json({ error: 'Conversation not found' }); return null; }
   return t;
 }
-app.get('/api/threads/:id', auth, (req, res) => {
+app.get('/api/threads/:id', auth, noAdmin, (req, res) => {
   const t = ownThread(req, res); if (!t) return;
   if (t.unread && t.unread[req.user.id]) { delete t.unread[req.user.id]; db.save(); }
   res.json({ thread: threadView(t, req.user.id) });
 });
-app.post('/api/threads', auth, (req, res) => {
+app.post('/api/threads', auth, noAdmin, (req, res) => {
   const b = req.body || {}, me = req.user;
   const subject = str(b.subject, 140), body = str(b.body, 5000);
   if (!subject || !body) return res.status(400).json({ error: 'Add a subject and a message' });
@@ -424,7 +493,7 @@ app.post('/api/threads', auth, (req, res) => {
   if (me.role === 'patient') notifyClinicians({ type: 'refresh' }); else ping(patientId);
   res.json({ thread: threadView(t, me.id) });
 });
-app.post('/api/threads/:id/messages', auth, (req, res) => {
+app.post('/api/threads/:id/messages', auth, noAdmin, (req, res) => {
   const t = ownThread(req, res); if (!t) return;
   const body = str((req.body || {}).body, 5000); if (!body) return res.status(400).json({ error: 'Type a message' });
   const now = Date.now();
@@ -439,7 +508,7 @@ app.post('/api/threads/:id/messages', auth, (req, res) => {
 });
 
 /* ================= REFILLS ================= */
-app.get('/api/refills', auth, (req, res) => {
+app.get('/api/refills', auth, noAdmin, (req, res) => {
   const me = req.user;
   const list = me.role === 'patient' ? db.filter('refills', r => r.patientId === me.id) : db.all('refills');
   res.json({ refills: list.slice().sort((a, b) => b.createdAt - a.createdAt).map(refillView) });
@@ -475,16 +544,16 @@ app.get('/api/invoices', auth, (req, res) => {
   const list = me.role === 'patient' ? db.filter('invoices', i => i.patientId === me.id) : db.all('invoices');
   res.json({ invoices: list.slice().sort((a, b) => b.createdAt - a.createdAt).map(invoiceView) });
 });
-app.post('/api/invoices/:id/pay', auth, patientOnly, (req, res) => {
+app.post('/api/invoices/:id/pay', auth, (req, res) => {
   const i = db.get('invoices', req.params.id);
-  if (!i || i.patientId !== req.user.id) return res.status(404).json({ error: 'Statement not found' });
+  if (!i || (req.user.role === 'patient' ? i.patientId !== req.user.id : req.user.role !== 'admin')) return res.status(404).json({ error: 'Statement not found' });
   if (i.status === 'paid') return res.status(400).json({ error: 'This statement is already paid' });
   db.update('invoices', i.id, { patientPaid: i.patientPortion, status: 'paid', paidAt: Date.now() });
-  db.log(req.user.id, 'Paid statement (demo)', i.number);
-  notifyClinicians({ type: 'refresh' });
+  db.log(req.user.id, req.user.role === 'admin' ? 'Recorded front-desk payment (' + (str((req.body || {}).method, 20) || 'cash') + ')' : 'Paid statement (demo)', i.number);
+  ping(i.patientId); notifyClinicians({ type: 'refresh' });
   res.json({ invoice: invoiceView(i) });
 });
-app.post('/api/invoices/:id/claim', auth, clinicianOnly, (req, res) => {
+app.post('/api/invoices/:id/claim', auth, staffOnly, (req, res) => {
   const i = db.get('invoices', req.params.id); if (!i) return res.status(404).json({ error: 'Not found' });
   const action = (req.body || {}).action;
   if (i.claim.status === 'n/a') return res.status(400).json({ error: 'Self-pay visits have no insurance claim' });
@@ -498,7 +567,7 @@ app.post('/api/invoices/:id/claim', auth, clinicianOnly, (req, res) => {
   res.json({ invoice: invoiceView(i) });
 });
 
-app.get('/api/reports', auth, clinicianOnly, (req, res) => {
+app.get('/api/reports', auth, staffOnly, (req, res) => {
   const now = Date.now(), since = now - 30 * DAY;
   const inv = db.all('invoices');
   const recent = inv.filter(i => i.createdAt >= since);
@@ -522,13 +591,32 @@ app.get('/api/reports', auth, clinicianOnly, (req, res) => {
   });
 });
 
-app.get('/api/activity', auth, clinicianOnly, (req, res) => {
+/* ================= STAFF (admin) ================= */
+app.get('/api/staff', auth, staffOnly, (req, res) => {
+  const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+  res.json({ staff: db.filter('users', u => u.role !== 'patient').map(u => ({ id: u.id, name: u.name, email: u.email, role: u.role, specialty: u.specialty, title: u.title, createdAt: u.createdAt,
+    today: u.role === 'clinician' ? db.filter('appointments', a => a.clinicianId === u.id && a.status !== 'cancelled' && a.start >= t0.getTime() && a.start < t0.getTime() + DAY).length : null })) });
+});
+app.post('/api/staff', auth, adminOnly, (req, res) => {
+  const b = req.body || {};
+  const name = str(b.name, 120), email = str(b.email, 200), role = b.role === 'admin' ? 'admin' : 'clinician';
+  if (!name || !/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ error: 'Enter a name and a valid email' });
+  if (db.userByEmail(email)) return res.status(409).json({ error: 'That email is already in use' });
+  const temp = 'tc-' + Math.random().toString(36).slice(2, 8);
+  const u = db.insert('users', { id: db.id('u'), role, name, email, passHash: bcrypt.hashSync(temp, 10), createdAt: Date.now(),
+    ...(role === 'clinician' ? { specialty: str(b.specialty, 80) || 'General Practice', credentials: str(b.credentials, 20) } : { title: str(b.title, 80) || 'Practice Administrator' }) });
+  db.log(req.user.id, 'Added staff account', name + ' (' + role + ')');
+  notifyClinicians({ type: 'refresh' });
+  res.json({ user: publicUser(u), tempPassword: temp });
+});
+
+app.get('/api/activity', auth, staffOnly, (req, res) => {
   const list = db.all('audit').slice(-40).reverse().map(e => ({ ...e, who: nameOf(e.uid) }));
   res.json({ activity: list });
 });
 
 /* ================= in-call chat history ================= */
-app.get('/api/appointments/:id/callmessages', auth, (req, res) => {
+app.get('/api/appointments/:id/callmessages', auth, noAdmin, (req, res) => {
   const a = ownAppt(req, res); if (!a) return;
   res.json({ messages: db.filter('callmsgs', m => m.appointmentId === a.id) });
 });
@@ -559,7 +647,7 @@ wss.on('connection', (ws, req) => {
   ws.on('message', raw => {
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (m.type === 'join') {
-      const a = db.get('appointments', m.appointmentId); if (!a) return;
+      const a = db.get('appointments', m.appointmentId); if (!a || user.role === 'admin') return;
       if (user.role === 'patient' && a.patientId !== user.id) return;
       leaveRoom(ws);
       ws.room = a.id;
@@ -596,5 +684,6 @@ server.listen(PORT, () => {
   console.log('  Demo logins (password: demo1234)');
   console.log('    Clinician : dr.shah@telecare.gd');
   console.log('    Patients  : marcus@demo.gd, jamila@demo.gd, ruth@demo.gd, denzil@demo.gd');
-  console.log('  Staff code for new clinician accounts: ' + STAFF_CODE + '\n');
+  console.log('    Admin     : admin@telecare.gd');
+  console.log('  Staff code for new clinician accounts: ' + STAFF_CODE + ', admin accounts: ' + ADMIN_CODE + '\n');
 });

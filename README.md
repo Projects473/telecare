@@ -1,7 +1,9 @@
-# Telecare Grenada: Telemedicine Platform (v2)
+# Telecare Grenada: Telemedicine Platform (v3)
 
-A working, full-stack telemedicine application that combines a **patient portal** in
-the style of Epic MyChart with a **practice workspace** in the style of athenahealth.
+A working, full-stack telemedicine application with three connected workspaces: a
+**patient portal** in the style of Epic MyChart, a **clinician workspace** in the style of
+athenahealth, and a **front-desk admin console** for scheduling, registration and billing.
+It installs on phones like a native app.
 Real accounts, a persistent database, a REST API, live updates over WebSockets, and
 peer-to-peer **video visits**.
 
@@ -19,7 +21,18 @@ peer-to-peer **video visits**.
 - **Billing**: statements with insurer and patient portions, online payment (demo, no card taken)
 - **Profile**: contact and insurance details
 
-## Practice workspace (athenahealth-style)
+## Front desk / admin console
+
+- **Dashboard**: today's appointments, patients waiting to check in, bookings ahead, patient balances, per-clinician capacity, quick actions
+- **Scheduling board**: one column per clinician, half-hour slots from noon to 8 pm; click any open slot to book; check in, reschedule (time or clinician) and cancel from the board
+- **Book appointment**: choose patient, clinician, visit type (video, in-person, phone), length, time and a note for the clinician. The booking appears on the clinician's schedule **instantly**, with a live notification and a "Booked by (front desk)" tag
+- **Patient registration**: creates the patient's portal account and a temporary password to hand over
+- **Patients**: demographics, insurance and policy number, appointment history, statements
+- **Billing and claims**: record front-desk payments (cash, card, transfer, cheque), post insurer payments, deny and resubmit claims
+- **Staff**: add clinician or front-desk accounts
+- **Privacy**: front-desk accounts see scheduling and billing only. Clinical notes, results, messages, medications and video rooms are blocked at the API (minimum necessary access)
+
+## Clinician workspace (athenahealth-style)
 
 - **Dashboard**: today's visits, checked-in patients, inbox counts, 30-day charges, visit volume chart, recent activity
 - **Schedule**: day view with check-in, video and start-visit actions; book appointments for any patient
@@ -30,6 +43,14 @@ peer-to-peer **video visits**.
 - **Billing and claims**: charges, collections, insurance and patient A/R, charges by visit level, claim status, post payment, deny and resubmit
 - **Activity log**: every sign-in, chart access and clinical action
 - **Video visit**: WebRTC video with in-call chat, shared by both portals
+
+## Mobile app
+
+On a phone the platform switches to an app layout: a bottom tab bar with a **More** sheet,
+dialogs as bottom sheets, tables that turn into cards, larger touch targets and safe-area
+support for notched phones. It is a Progressive Web App: open the site and choose
+**Add to Home Screen** (iPhone: Share menu; Android: browser menu or install prompt) to get
+the Telecare icon and a full-screen app. Favicons and app icons are in `public/icons/`.
 
 **Under the hood:** Node.js and Express, bcrypt password hashing, JWT session cookie,
 a JSON-file database (`data/db.json`), WebSockets for live refresh and WebRTC
@@ -52,14 +73,23 @@ Open **http://localhost:4000**.
 
 | Role      | Email                 |
 |-----------|-----------------------|
-| Clinician | `dr.shah@telecare.gd` |
+| Clinician | `dr.shah@telecare.gd` (Family Medicine) |
+| Clinician | `dr.mitchell@telecare.gd` (Internal Medicine) |
+| Front desk | `admin@telecare.gd` (Nadia Joseph, Practice Administrator) |
 | Patient   | `marcus@demo.gd` (diabetes and hypertension) |
 | Patient   | `jamila@demo.gd` (hypertension) |
 | Patient   | `ruth@demo.gd` (eczema) |
 | Patient   | `denzil@demo.gd` |
 
-New clinician accounts need the staff code `TELECARE-STAFF` (set `STAFF_CODE` to change it).
+Self-registered clinician accounts need the staff code `TELECARE-STAFF`, front-desk accounts the code `TELECARE-ADMIN` (set `STAFF_CODE` / `ADMIN_CODE` to change them). Admins can also create staff accounts from the Staff page.
 To reset to the demo data, stop the server and delete `data/db.json`.
+
+## Try front desk to clinician
+
+1. Window A: sign in as `admin@telecare.gd`. Window B: sign in as `dr.shah@telecare.gd`.
+2. Admin: **Scheduling**, click an open slot under Dr. Kunal Shah, choose a patient (or register a new one), add a reason, **Book and notify clinician**.
+3. Clinician: a notification appears and the visit is already on **Schedule**, tagged as booked by the front desk.
+4. Admin: **Check in** the patient on the board; the clinician is told the patient is ready.
 
 ## Try a full visit
 
@@ -108,6 +138,9 @@ telecare-platform/
 ├── render.yaml     Render deploy blueprint
 └── public/
     ├── index.html  app shell
-    ├── styles.css  design system (light and dark)
-    └── app.js      both portals and video
+    ├── styles.css  design system (light and dark, mobile app layer)
+    ├── app.js      patient portal, clinician workspace, admin console, video
+    ├── manifest.webmanifest + sw.js   installable app (PWA)
+    ├── favicon.ico
+    └── icons/      favicons and home-screen icons
 ```

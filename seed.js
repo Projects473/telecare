@@ -11,12 +11,15 @@ module.exports = function seed(id) {
   const now = Date.now(), D = 864e5, H = 36e5, HALF = 18e5;
   let base = Math.ceil(now / HALF) * HALF;
   { const eod = new Date(now); eod.setHours(24, 0, 0, 0); if (base + 5 * HALF > eod.getTime()) base = eod.getTime() - 5 * HALF; } // keep today's demo schedule on today
-  const db = { version: 2, users: [], appointments: [], prescriptions: [], callmsgs: [], threads: [], labs: [], refills: [], invoices: [], audit: [] };
+  const db = { version: 3, users: [], appointments: [], prescriptions: [], callmsgs: [], threads: [], labs: [], refills: [], invoices: [], audit: [] };
   const cid = () => id('c');
   const icd = c => ({ code: c, name: (ICD10.find(x => x.code === c) || {}).name || c });
 
   const doc = { id: id('u'), role: 'clinician', email: 'dr.shah@telecare.gd', name: 'Dr. Kunal Shah', credentials: 'MD', specialty: 'Family Medicine', passHash: pw, createdAt: now - 400 * D };
   db.users.push(doc);
+  const doc2 = { id: id('u'), role: 'clinician', email: 'dr.mitchell@telecare.gd', name: 'Dr. Anya Mitchell', credentials: 'MD', specialty: 'Internal Medicine', passHash: pw, createdAt: now - 200 * D };
+  const admin = { id: id('u'), role: 'admin', email: 'admin@telecare.gd', name: 'Nadia Joseph', title: 'Practice Administrator', passHash: pw, createdAt: now - 380 * D };
+  db.users.push(doc2, admin);
 
   const vit = (d, sys, dia, hr, weight, glucose, source) => ({ id: cid(), at: now - d * D, sys, dia, hr, weight, glucose: glucose == null ? null : glucose, spo2: 98, source: source || 'clinic' });
   const P = o => { const u = { id: id('u'), role: 'patient', passHash: pw, createdAt: now - 300 * D, address: "St. George's, Grenada", immunizations: [], vitals: [], conditions: [], allergies: [], meds: [], ...o }; db.users.push(u); return u; };
@@ -61,6 +64,8 @@ module.exports = function seed(id) {
   appt({ patientId: ruth.id, start: base + 4 * HALF, status: 'scheduled', reason: 'Itchy rash on both forearms', category: 'Skin',
     intake: { 'Is the area spreading quickly or do you have a fever?': 'No', 'Have you been able to take a photo to share?': 'Yes' },
     summary: '47-year-old woman with atopic dermatitis. Dry, itchy rash on both forearms for five days. No fever, not spreading.' });
+
+  appt({ patientId: denzil.id, clinicianId: doc2.id, start: base + HALF, status: 'scheduled', reason: 'Lower back pain after lifting', category: 'Pain', bookedBy: admin.id, bookedByRole: 'admin', adminNote: 'Called the front desk; prefers afternoon slots.' });
 
   // invoices helper
   let invN = 1040;
