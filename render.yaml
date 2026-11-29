@@ -1,0 +1,12 @@
+# Render deployment blueprint.
+# With this file in the repo, Render can set the service up automatically.
+services:
+  - type: web
+    name: telecare-grenada
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: JWT_SECRET
+        generateValue: true   # Render generates a strong secret for you
