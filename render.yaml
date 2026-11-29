@@ -10,3 +10,15 @@ services:
     envVars:
       - key: JWT_SECRET
         generateValue: true   # Render generates a strong secret for you
+      - key: DATA_ENCRYPTION_KEY
+        generateValue: true   # AES-256-GCM encryption at rest. COPY IT SOMEWHERE SAFE: lost key = unreadable data
+      - key: STAFF_CODE
+        generateValue: true   # give to doctors after licence checks (view it in Render > Environment)
+      - key: PHARMACY_CODE
+        generateValue: true   # give to pharmacies after licence checks
+      - key: NODE_ENV
+        value: production     # forces HTTPS and required secrets
+      - key: REQUIRE_MFA
+        value: "off"          # set to "staff" (or "all") for any pilot with real users
+      - key: DATABASE_URL
+        sync: false   # paste your Neon / Postgres connection string when Render asks

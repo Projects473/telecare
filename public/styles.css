@@ -559,3 +559,20 @@ table.t td{padding:13px 16px;border-bottom-color:color-mix(in srgb,var(--border)
   .li > .acts{width:100%;padding-left:0}
   .li > .acts .btn{flex:1}
 }
+
+/* =====================================================================
+   PHARMACY NETWORK, SECURITY, CARE TEAM
+   ===================================================================== */
+.callout.info{background:var(--info-soft);color:var(--fg)}
+.callout.info svg{color:var(--info)}
+.keybox{display:block;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:15px;letter-spacing:.06em;background:var(--surface-2);border-radius:10px;padding:10px 12px;margin:4px 0 12px;word-break:break-all;user-select:all}
+.rx-order{overflow:hidden}
+.rx-order.partial{box-shadow:inset 4px 0 0 var(--info),var(--shadow)}
+.rx-order.open{box-shadow:inset 4px 0 0 var(--warn),var(--shadow)}
+.rx-order.completed{opacity:.85}
+.rx-item .tick{width:26px;height:26px;border-radius:8px;border:2px solid var(--border-strong);display:grid;place-items:center;flex:none;color:#fff}
+.rx-item.dispensed .tick{background:var(--good);border-color:var(--good)}
+.rx-item.dispensed .t{text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--fg) 35%,transparent);color:var(--fg-muted)}
+.rx-item.cancelled{opacity:.5}
+.rx-item .acts{flex:none}
+@media (max-width:900px){.rx-item{flex-wrap:wrap}.rx-item .acts{width:100%;padding-left:39px}.rx-item .acts .btn{flex:1}}

@@ -40,14 +40,19 @@ const INSURERS = ['Self-pay', 'Sagicor', 'Pan-American Life', 'Guardian Life', '
 const ACTIVE = ['scheduled', 'checked_in', 'in_progress'];
 
 async function api(path, opts = {}) {
-  const res = await fetch('/api' + path, {
-    method: opts.method || (opts.body ? 'POST' : 'GET'),
-    headers: opts.body ? { 'Content-Type': 'application/json' } : {},
-    credentials: 'same-origin',
-    body: opts.body ? JSON.stringify(opts.body) : undefined
-  });
+  const headers = {};
+  if (opts.body) headers['Content-Type'] = 'application/json';
+  const bg = opts.bg || (typeof S !== 'undefined' && S.bg);
+  if (bg) headers['X-Background'] = '1';   // live refreshes do not count as activity, so automatic logoff still works
+  const res = await fetch('/api' + path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers, credentials: 'same-origin', cache: 'no-store',
+    body: opts.body ? JSON.stringify(opts.body) : undefined });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) { const e = new Error(data.error || ('Request failed (' + res.status + ')')); e.status = res.status; throw e; }
+  if (!bg && res.ok) S.lastServerTouch = Date.now();
+  if (!res.ok) {
+    if (res.status === 401 && S.user && !opts.quiet) signedOut(data.code === 'session_expired' ? data.error : 'Your session ended. Please sign in again.');
+    if (res.status === 403 && S.user && /password_change_required|mfa_enrolment_required/.test(data.code || '')) showGate(data.code === 'password_change_required' ? 'password' : 'mfa');
+    const e = new Error(data.error || ('Request failed (' + res.status + ')')); e.status = res.status; e.code = data.code; throw e;
+  }
   return data;
 }
 function toast(msg, bad) {
@@ -226,49 +231,80 @@ applyTheme();
 boot();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
 async function boot() {
-  try { const { user } = await api('/me'); S.user = user; await startApp(); }
-  catch { renderAuth(); }
+  let me;
+  try { me = await api('/me', { quiet: true }); } catch { renderAuth(); return; }
+  S.user = me.user;
+  if (me.gate) { showGate(me.gate); return; }
+  await startApp();
+}
+function signedOut(msg) {
+  if (!S.user) return;
+  cleanupCall(); stopIdle(); closeModal();
+  try { if (S.ws) { const w = S.ws; S.ws = null; w.close(); } } catch {}
+  S.user = null; S.authNotice = msg; S.lastRoute = '';
+  history.replaceState(null, '', location.pathname);
+  renderAuth();
 }
 
+const DEMO_PW = 'Telecare#2026';
 function renderAuth() {
   const root = $('#root'); root.innerHTML = '';
-  let mode = 'login', role = 'patient';
+  let mode = 'login', role = 'patient', directory = null, ticket = null;
   root.append(h(`<div class="auth">
     <div class="auth-art">
       <div class="brand"><span class="logo">${LOGO}</span><span class="t" style="color:#fff">Telecare Grenada<span class="sub" style="color:#9ff0e2">Bringing health home</span></span></div>
-      <div><h1>Your doctor and your records, in one secure place.</h1>
-        <p>See a Grenadian physician by video, message your care team, check test results, and manage prescriptions and bills from home.</p>
-        <ul><li>${ic('video')} Video visits with licensed local physicians</li><li>${ic('flask')} Test results with clear explanations</li><li>${ic('msg')} Secure messaging with your care team</li><li>${ic('pill')} Refills sent to your pharmacy</li><li>${ic('grid')} A full practice workspace for clinicians</li></ul></div>
+      <div><h1>Your doctor, your pharmacy and your records, in one secure place.</h1>
+        <p>See a Grenadian physician by video, message your care team, check test results, and have prescriptions sent straight to the pharmacy network.</p>
+        <ul><li>${ic('video')} Video visits with licensed local physicians</li><li>${ic('pill')} Prescriptions sent to every pharmacy automatically</li><li>${ic('flask')} Test results with clear explanations</li><li>${ic('shield')} Encrypted, access-controlled and fully audited</li><li>${ic('user')} Each practice sees only its own patients</li></ul></div>
       <p class="small" style="color:#9fd8ce">Demo environment. All patients and records are fictional.</p>
     </div>
     <div class="auth-form"><div class="auth-card" id="authCard"></div></div></div>`));
   const card = $('#authCard');
-  function draw() {
+  async function loadDir() { if (!directory) { try { directory = await api('/directory', { quiet: true }); } catch { directory = { clinicians: [], pharmacies: [], insurers: INSURERS }; } } }
+  function finish(user) { S.user = user; S.authNotice = null; history.replaceState(null, '', location.pathname); if (user.mustChangePassword) return showGate('password'); startApp(); }
+  function drawMfa() {
     card.innerHTML = '';
+    card.append(h(`<div><span class="eyebrow">Two-step verification</span><h1 style="margin-top:6px">Enter your code</h1><p class="muted" style="margin-top:4px">Open your authenticator app and enter the 6-digit code for Telecare Grenada.</p></div>`));
+    const f = h(`<form novalidate><div class="field"><label for="mfa_code">6-digit code</label><input id="mfa_code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123 456" style="font-size:22px;letter-spacing:.2em;text-align:center"></div><div id="mfa_err"></div>
+      <button class="btn btn-primary btn-lg full" type="submit" style="margin-top:18px">Verify and sign in</button><button type="button" class="linkbtn" id="mfa_back" style="margin-top:14px">Use a different account</button></form>`);
+    f.onsubmit = async e => { e.preventDefault(); const err = f.querySelector('#mfa_err'); err.innerHTML = '';
+      try { const r = await api('/login/mfa', { body: { ticket, code: val(f, '#mfa_code').replace(/\s/g, '') }, quiet: true }); finish(r.user); }
+      catch (x) { err.append(h(`<div class="err">${esc(x.message)}</div>`)); if (/start again/i.test(x.message)) { ticket = null; setTimeout(draw, 1200); } } };
+    f.querySelector('#mfa_back').onclick = () => { ticket = null; draw(); };
+    card.append(f); setTimeout(() => f.querySelector('#mfa_code').focus(), 50);
+  }
+  async function draw() {
+    if (mode === 'register') await loadDir();
+    card.innerHTML = '';
+    if (S.authNotice) card.append(h(`<div class="callout warn" style="margin-bottom:16px">${ic('shield', 18)}<div>${esc(S.authNotice)}</div></div>`));
     card.append(h(`<div><h1>${mode === 'login' ? 'Sign in' : 'Create your account'}</h1><p class="muted" style="margin-top:4px">${mode === 'login' ? 'Welcome back to Telecare Grenada.' : 'It takes about a minute.'}</p></div>`));
     const seg = h(`<div class="seg"><button data-m="login" class="${mode === 'login' ? 'on' : ''}">Sign in</button><button data-m="register" class="${mode === 'register' ? 'on' : ''}">Register</button></div>`);
     seg.querySelectorAll('button').forEach(b => b.onclick = () => { mode = b.dataset.m; draw(); });
     card.append(seg);
     const form = h('<form novalidate></form>');
     if (mode === 'register') {
-      const rs = h(`<div class="seg" style="margin-top:0"><button type="button" data-r="patient" class="${role === 'patient' ? 'on' : ''}">I'm a patient</button><button type="button" data-r="clinician" class="${role === 'clinician' ? 'on' : ''}">Clinician</button><button type="button" data-r="admin" class="${role === 'admin' ? 'on' : ''}">Front desk</button></div>`);
+      const rs = h(`<div class="seg" style="margin-top:0"><button type="button" data-r="patient" class="${role === 'patient' ? 'on' : ''}">Patient</button><button type="button" data-r="clinician" class="${role === 'clinician' ? 'on' : ''}">Doctor</button><button type="button" data-r="pharmacist" class="${role === 'pharmacist' ? 'on' : ''}">Pharmacy</button></div>`);
       rs.querySelectorAll('button').forEach(b => b.onclick = () => { role = b.dataset.r; draw(); });
       form.append(rs);
-      form.append(h(`<div class="field"><label for="a_name">Full name</label><input id="a_name" type="text" autocomplete="name" placeholder="e.g. Jamila Charles"></div>`));
+      form.append(h(`<div class="field"><label for="a_name">Full name</label><input id="a_name" type="text" autocomplete="name" placeholder="${role === 'clinician' ? 'e.g. Dr. Lisa Noel' : 'e.g. Jamila Charles'}"></div>`));
     }
-    form.append(h(`<div class="field"><label for="a_email">Email</label><input id="a_email" type="email" autocomplete="email" placeholder="you@example.com"></div>`));
-    form.append(h(`<div class="field"><label for="a_pass">Password</label><input id="a_pass" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" placeholder="${mode === 'login' ? 'Your password' : 'At least 6 characters'}"></div>`));
+    form.append(h(`<div class="field"><label for="a_email">Email</label><input id="a_email" type="email" autocomplete="${mode === 'login' ? 'username' : 'email'}" placeholder="you@example.com"></div>`));
+    form.append(h(`<div class="field"><label for="a_pass">Password</label><input id="a_pass" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" placeholder="${mode === 'login' ? 'Your password' : 'At least 12 characters, with a letter and a number'}"></div>`));
     if (mode === 'register' && role === 'patient') {
-      form.append(h(`<div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="a_dob">Date of birth</label><input id="a_dob" type="date"></div><div class="field" style="margin:0"><label for="a_ins">Insurance</label><select id="a_ins">${INSURERS.map(i => `<option>${i}</option>`).join('')}</select></div></div>`));
-    }
-    if (mode === 'register' && role === 'admin') {
-      form.append(h(`<div class="field"><label for="a_title">Job title</label><input id="a_title" type="text" placeholder="e.g. Practice Administrator"></div>`));
-      form.append(h(`<div class="field"><label for="a_code">Practice admin code</label><input id="a_code" type="text" placeholder="Provided by your practice manager"></div>`));
+      form.append(h(`<div class="field"><label for="a_doc">Your doctor</label><select id="a_doc"><option value="">Choose your doctor</option>${directory.clinicians.map(c => `<option value="${c.id}">${esc(c.name)} · ${esc(c.specialty || '')} · ${esc(c.practiceName || '')}</option>`).join('')}</select></div>`));
+      form.append(h(`<div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="a_dob">Date of birth</label><input id="a_dob" type="date"></div><div class="field" style="margin:0"><label for="a_ins">Insurance</label><select id="a_ins">${(directory.insurers || INSURERS).map(i => `<option>${esc(i)}</option>`).join('')}</select></div></div>`));
+      form.append(h(`<p class="small muted" style="margin-top:10px">Only your doctor, and any doctor they refer you to, can see your health record.</p>`));
     }
     if (mode === 'register' && role === 'clinician') {
-      form.append(h(`<div class="field"><label for="a_spec">Specialty</label><input id="a_spec" type="text" placeholder="e.g. Family Medicine"></div>`));
-      form.append(h(`<div class="field"><label for="a_code">Practice staff code</label><input id="a_code" type="text" placeholder="Provided by your practice administrator"></div>`));
+      form.append(h(`<div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="a_prac">Practice name</label><input id="a_prac" type="text" placeholder="e.g. Noel Family Clinic"></div><div class="field" style="margin:0"><label for="a_spec">Specialty</label><input id="a_spec" type="text" placeholder="e.g. Family Medicine"></div></div>`));
+      form.append(h(`<div class="field"><label for="a_code">Licence verification code</label><input id="a_code" type="text" autocomplete="off" placeholder="Issued after your licence is checked"></div>`));
+      form.append(h(`<p class="small muted" style="margin-top:10px">You will create your own front-desk staff accounts from <b>My practice</b>. Other doctors cannot see your staff or patients.</p>`));
     }
+    if (mode === 'register' && role === 'pharmacist') {
+      form.append(h(`<div class="field"><label for="a_pharm">Pharmacy</label><select id="a_pharm"><option value="">Choose your pharmacy</option>${directory.pharmacies.map(x => `<option>${esc(x)}</option>`).join('')}</select></div>`));
+      form.append(h(`<div class="field"><label for="a_code">Pharmacy verification code</label><input id="a_code" type="text" autocomplete="off" placeholder="Issued after your pharmacy licence is checked"></div>`));
+    }
+    if (mode === 'register') form.append(h(`<p class="small faint" style="margin-top:10px">Front-desk accounts are created by the practice's doctor, not here.</p>`));
     const errBox = h('<div></div>'); form.append(errBox);
     const submit = h(`<button type="submit" class="btn btn-primary btn-lg full" style="margin-top:18px">${mode === 'login' ? 'Sign in' : 'Create account'}</button>`);
     form.append(submit);
@@ -277,19 +313,65 @@ function renderAuth() {
       try {
         const body = { email: val(form, '#a_email'), password: $('#a_pass', form).value };
         let r;
-        if (mode === 'login') r = await api('/login', { body });
-        else r = await api('/register', { body: { ...body, role, name: val(form, '#a_name'), dob: val(form, '#a_dob'), insurer: val(form, '#a_ins'), specialty: val(form, '#a_spec'), title: val(form, '#a_title'), staffCode: val(form, '#a_code') } });
-        S.user = r.user; location.hash = ''; await startApp();
+        if (mode === 'login') r = await api('/login', { body, quiet: true });
+        else r = await api('/register', { quiet: true, body: { ...body, role, name: val(form, '#a_name'), dob: val(form, '#a_dob'), insurer: val(form, '#a_ins'), clinicianId: val(form, '#a_doc'),
+          specialty: val(form, '#a_spec'), practiceName: val(form, '#a_prac'), pharmacy: val(form, '#a_pharm'), staffCode: val(form, '#a_code') } });
+        if (r.mfaRequired) { ticket = r.ticket; drawMfa(); return; }
+        finish(r.user);
       } catch (err) { errBox.append(h(`<div class="err">${esc(err.message)}</div>`)); submit.disabled = false; }
     };
     card.append(form);
     if (mode === 'login') {
-      const hint = h(`<div class="hint"><b>Demo accounts</b> (password <code>demo1234</code>). Click to fill:<br>Clinician <code data-e="dr.shah@telecare.gd">dr.shah@telecare.gd</code><br>Front desk <code data-e="admin@telecare.gd">admin@telecare.gd</code><br>Patients <code data-e="marcus@demo.gd">marcus@demo.gd</code> <code data-e="jamila@demo.gd">jamila@demo.gd</code> <code data-e="ruth@demo.gd">ruth@demo.gd</code></div>`);
-      hint.querySelectorAll('code[data-e]').forEach(c => c.onclick = () => { $('#a_email').value = c.dataset.e; $('#a_pass').value = 'demo1234'; $('#a_pass').focus(); });
+      const hint = h(`<div class="hint"><b>Demo accounts</b> (password <code>${DEMO_PW}</code>). Click to fill:<br>
+        Doctors <code data-e="dr.shah@telecare.gd">dr.shah@telecare.gd</code> <code data-e="dr.mitchell@telecare.gd">dr.mitchell@telecare.gd</code><br>
+        Front desk <code data-e="admin@telecare.gd">admin@telecare.gd</code> <code data-e="admin.mitchell@telecare.gd">admin.mitchell@telecare.gd</code><br>
+        Pharmacy <code data-e="pharmacy@telecare.gd">pharmacy@telecare.gd</code> <code data-e="pharmacy2@telecare.gd">pharmacy2@telecare.gd</code><br>
+        Patients <code data-e="marcus@demo.gd">marcus@demo.gd</code> <code data-e="jamila@demo.gd">jamila@demo.gd</code> <code data-e="ruth@demo.gd">ruth@demo.gd</code> <code data-e="denzil@demo.gd">denzil@demo.gd</code></div>`);
+      hint.querySelectorAll('code[data-e]').forEach(c => c.onclick = () => { $('#a_email').value = c.dataset.e; $('#a_pass').value = DEMO_PW; $('#a_pass').focus(); });
       card.append(hint);
     }
   }
   draw();
+}
+
+/* ---------- gates: forced password change / required two-step enrolment ---------- */
+function showGate(kind) {
+  stopIdle();
+  const root = $('#root'); root.innerHTML = '';
+  const wrapEl = h(`<div class="auth" style="grid-template-columns:1fr"><div class="auth-form"><div class="auth-card"></div></div></div>`);
+  root.append(wrapEl);
+  const card = wrapEl.querySelector('.auth-card');
+  const done = async () => { const me = await api('/me'); S.user = me.user; if (me.gate) return showGate(me.gate); startApp(); };
+  if (kind === 'password') {
+    card.append(h(`<div><span class="eyebrow">${ic('shield', 13)} Security</span><h1 style="margin-top:6px">Set your own password</h1><p class="muted" style="margin-top:4px">You signed in with a temporary password. Choose a new one before continuing.</p></div>`));
+    const f = h(`<form novalidate><div class="field"><label for="g_cur">Temporary password</label><input id="g_cur" type="password" autocomplete="current-password"></div>
+      <div class="field"><label for="g_new">New password</label><input id="g_new" type="password" autocomplete="new-password" placeholder="At least 12 characters, with a letter and a number"></div>
+      <div class="field"><label for="g_new2">Repeat new password</label><input id="g_new2" type="password" autocomplete="new-password"></div><div id="g_err"></div>
+      <button class="btn btn-primary btn-lg full" type="submit" style="margin-top:18px">Save and continue</button></form>`);
+    f.onsubmit = async e => { e.preventDefault(); const err = f.querySelector('#g_err'); err.innerHTML = '';
+      if (val(f, '#g_new') !== val(f, '#g_new2')) return err.append(h('<div class="err">The new passwords do not match.</div>'));
+      try { await api('/password', { body: { current: $('#g_cur', f).value, next: $('#g_new', f).value } }); toast('Password updated'); done(); } catch (x) { err.append(h(`<div class="err">${esc(x.message)}</div>`)); } };
+    card.append(f);
+  } else {
+    card.append(h(`<div><span class="eyebrow">${ic('shield', 13)} Security</span><h1 style="margin-top:6px">Turn on two-step verification</h1><p class="muted" style="margin-top:4px">Your practice requires a code from an authenticator app every time you sign in.</p></div>`));
+    const box = h('<div style="margin-top:14px"></div>'); card.append(box);
+    mfaSetupInto(box, done);
+  }
+  const out = h(`<button class="linkbtn" style="margin-top:16px">Sign out</button>`); out.onclick = async () => { try { await api('/logout', { method: 'POST', quiet: true }); } catch {} S.user = null; renderAuth(); };
+  card.append(out);
+}
+async function mfaSetupInto(box, onDone) {
+  const st = await api('/mfa/setup', { method: 'POST' });
+  box.innerHTML = '';
+  box.append(h(`<div class="mfa-setup"><ol class="small muted" style="padding-left:18px;margin:0 0 12px"><li>Install an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password or Authy).</li><li>Scan this code, or type the key.</li><li>Enter the 6-digit code it shows.</li></ol>
+    <div class="row" style="gap:16px;flex-wrap:wrap;align-items:flex-start"><img src="${st.qr}" alt="QR code for your authenticator app" width="170" height="170" style="border-radius:14px;background:#fff;padding:6px">
+    <div style="min-width:0;flex:1"><div class="lbl">Setup key</div><code class="keybox">${esc(st.secret)}</code>
+    <form class="field" novalidate><label for="mfa_c">Code from the app</label><input id="mfa_c" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123 456"><div id="mfa_e"></div>
+    <button class="btn btn-primary" type="submit" style="margin-top:10px">Turn on</button></form></div></div></div>`));
+  const f = box.querySelector('form');
+  f.onsubmit = async e => { e.preventDefault(); const err = f.querySelector('#mfa_e'); err.innerHTML = '';
+    try { const r = await api('/mfa/enable', { body: { code: val(f, '#mfa_c').replace(/\s/g, '') } }); S.user = r.user; toast('Two-step verification is on'); onDone && onDone(); }
+    catch (x) { err.append(h(`<div class="err">${esc(x.message)}</div>`)); } };
 }
 
 /* ======================= shell & routing ======================= */
@@ -297,13 +379,15 @@ const NAV = {
   patient: [
     { r: 'home', l: 'Home', i: 'home' }, { r: 'visits', l: 'Visits', i: 'cal' }, { r: 'messages', l: 'Messages', i: 'msg', b: 'unreadMessages' },
     { r: 'results', l: 'Test results', i: 'flask', b: 'newResults' }, { r: 'health', l: 'My health', i: 'heart' }, { r: 'billing', l: 'Billing', i: 'card', b: 'balanceDue' },
-    { r: 'profile', l: 'Profile', i: 'user' }],
+    { r: 'profile', l: 'Profile', i: 'user' }, { r: 'security', l: 'Privacy & security', i: 'shield' }],
   clinician: [
     { g: 'Clinical' }, { r: 'dashboard', l: 'Dashboard', i: 'grid' }, { r: 'schedule', l: 'Schedule', i: 'cal', b: 'checkedIn' }, { r: 'inbox', l: 'Inbox', i: 'inbox', b: 'inbox' },
-    { r: 'patients', l: 'Patients', i: 'users' }, { g: 'Practice' }, { r: 'billing', l: 'Billing & claims', i: 'bars' }, { r: 'activity', l: 'Activity log', i: 'clock' }],
+    { r: 'patients', l: 'Patients', i: 'users' }, { g: 'Practice' }, { r: 'practice', l: 'My practice', i: 'grid' }, { r: 'billing', l: 'Billing & claims', i: 'bars' }, { r: 'activity', l: 'Activity log', i: 'clock' }, { r: 'security', l: 'Security', i: 'shield' }],
   admin: [
     { g: 'Front desk' }, { r: 'dashboard', l: 'Dashboard', i: 'grid' }, { r: 'schedule', l: 'Scheduling', i: 'cal', b: 'toCheckIn' }, { r: 'patients', l: 'Patients', i: 'users' },
-    { g: 'Practice' }, { r: 'billing', l: 'Billing & claims', i: 'bars', b: 'claimsDenied' }, { r: 'staff', l: 'Staff', i: 'shield' }, { r: 'activity', l: 'Activity log', i: 'clock' }]
+    { g: 'Practice' }, { r: 'billing', l: 'Billing & claims', i: 'bars', b: 'claimsDenied' }, { r: 'practice', l: 'Practice', i: 'grid' }, { r: 'activity', l: 'Activity log', i: 'clock' }, { r: 'security', l: 'Security', i: 'shield' }],
+  pharmacist: [
+    { g: 'Pharmacy network' }, { r: 'dashboard', l: 'Prescriptions', i: 'pill', b: 'openItems' }, { r: 'activity', l: 'Dispensing log', i: 'clock' }, { r: 'security', l: 'Security', i: 'shield' }]
 };
 const NAV_ALIAS = { book: 'visits', call: null, chart: 'patients', patient: 'patients', encounter: 'schedule', messages: null };
 function route() {
@@ -319,7 +403,7 @@ async function startApp() {
   const u = S.user;
   const root = $('#root'); root.innerHTML = '';
   root.append(h(`<header class="bar"><div class="bar-in">
-    <a class="brand" href="#/${defaultRoute()}"><span class="logo">${LOGO}</span><span class="t">Telecare Grenada<span class="sub">${{ clinician: 'Clinician workspace', admin: 'Front desk', patient: 'Patient portal' }[u.role]}</span></span></a>
+    <a class="brand" href="#/${defaultRoute()}"><span class="logo">${LOGO}</span><span class="t">Telecare Grenada<span class="sub">${{ clinician: 'Clinician workspace', admin: 'Front desk', patient: 'Patient portal', pharmacist: 'Pharmacy network' }[u.role]}</span></span></a>
     <span class="spacer"></span>
     <span class="who"><span class="avatar">${esc(initials(u.name))}</span><span class="nm">${esc(u.name)}</span></span>
     <button class="icon-btn" id="themeBtn" title="Light or dark mode" aria-label="Toggle light or dark mode">${ic('sun', 17)}</button>
@@ -327,11 +411,13 @@ async function startApp() {
   root.append(h(`<div class="shell"><aside class="side"><nav class="nav" id="nav" aria-label="Main"></nav><div class="side-foot" id="sideFoot"></div></aside><main id="main"></main></div>`));
   root.append(h(`<nav class="tabbar" id="tabbar" aria-label="Main"></nav>`));
   $('#themeBtn').onclick = toggleTheme;
-  $('#logoutBtn').onclick = async () => { try { await api('/logout', { method: 'POST' }); } catch {} cleanupCall(); S.user = null; location.hash = ''; location.reload(); };
-  $('#sideFoot').innerHTML = u.role === 'clinician' ? `<b>${esc(u.name)}</b><br>${esc(u.specialty || 'Clinician')} · Telecare Grenada`
-    : u.role === 'admin' ? `<b>${esc(u.name)}</b><br>${esc(u.title || 'Practice Administrator')} · Telecare Grenada<br><span class="faint">Scheduling and billing access. Clinical notes are restricted.</span>`
+  $('#logoutBtn').onclick = async () => { try { await api('/logout', { method: 'POST', quiet: true }); } catch {} cleanupCall(); stopIdle(); S.user = null; location.hash = ''; location.reload(); };
+  $('#sideFoot').innerHTML = u.role === 'clinician' ? `<b>${esc(u.name)}</b><br>${esc(u.specialty || 'Clinician')} · ${esc(u.practiceName || '')}`
+    : u.role === 'admin' ? `<b>${esc(u.name)}</b><br>${esc(u.title || 'Front desk')} · ${esc(u.practiceName || '')}<br><span class="faint">Scheduling and billing only. Clinical records are restricted.</span>`
+    : u.role === 'pharmacist' ? `<b>${esc(u.name)}, ${esc(u.credentials || 'RPh')}</b><br>${esc(u.pharmacy)}<br><span class="faint">You see prescriptions and allergies only.</span>`
     : `<b>Urgent symptoms?</b><br>For chest pain, trouble breathing or severe bleeding, call <b>911</b> or go to the nearest A&amp;E.`;
   connectWS();
+  startIdle();
   await refreshSummary();
   window.onhashchange = () => render();
   if (!location.hash || location.hash === '#' || location.hash === '#/') location.replace('#/' + defaultRoute());
@@ -349,7 +435,7 @@ function drawNav() {
   });
 }
 /* ---------- mobile tab bar + "More" sheet ---------- */
-const TABS = { patient: ['home', 'visits', 'messages', 'results'], clinician: ['dashboard', 'schedule', 'inbox', 'patients'], admin: ['dashboard', 'schedule', 'patients', 'billing'] };
+const TABS = { patient: ['home', 'visits', 'messages', 'results'], clinician: ['dashboard', 'schedule', 'inbox', 'patients'], admin: ['dashboard', 'schedule', 'patients', 'billing'], pharmacist: ['dashboard', 'activity', 'security'] };
 function navBadge(n) { let b = n.b ? S.sum[n.b] : 0; if (n.b === 'balanceDue') b = b > 0 ? '!' : 0; return b; }
 function activeNav() { const cur = route().name; return NAV_ALIAS[cur] === undefined ? cur : (NAV_ALIAS[cur] || (S.user.role === 'clinician' ? 'inbox' : cur === 'messages' ? 'messages' : 'visits')); }
 function drawTabbar() {
@@ -365,7 +451,7 @@ function drawTabbar() {
 function openMoreSheet(items) {
   closeModal();
   const u = S.user;
-  const body = h(`<div><div class="row" style="margin-bottom:12px"><span class="avatar lg">${esc(initials(u.name))}</span><div><b>${esc(u.name)}</b><div class="small muted">${esc(u.role === 'patient' ? u.email : u.role === 'admin' ? (u.title || 'Front desk') : (u.specialty || 'Clinician'))}</div></div></div><div class="list sheetlist"></div></div>`);
+  const body = h(`<div><div class="row" style="margin-bottom:12px"><span class="avatar lg">${esc(initials(u.name))}</span><div><b>${esc(u.name)}</b><div class="small muted">${esc(u.role === 'patient' ? u.email : u.role === 'admin' ? (u.title || 'Front desk') : u.role === 'pharmacist' ? u.pharmacy : (u.specialty || 'Clinician'))}</div></div></div><div class="list sheetlist"></div></div>`);
   const l = body.querySelector('.list');
   items.forEach(n => { const b = navBadge(n); l.append(h(`<a class="li" href="#/${n.r}"><span class="ico">${ic(n.i)}</span><div class="main"><div class="t">${esc(n.l)}</div></div>${b ? `<span class="badge">${b}</span>` : ''}${ic('chev', 16)}</a>`)); });
   const th = h(`<button class="li"><span class="ico">${ic('sun')}</span><div class="main"><div class="t">Light or dark mode</div></div></button>`); th.onclick = () => { toggleTheme(); };
@@ -379,11 +465,11 @@ function openMoreSheet(items) {
 async function refreshSummary() { try { S.sum = await api('/summary'); } catch {} drawNav(); drawTabbar(); }
 
 let renderTok = 0;
-const LIVE = new Set(['home', 'dashboard', 'schedule', 'inbox', 'messages', 'results', 'billing', 'visits', 'activity', 'patients']);
+const LIVE = new Set(['home', 'dashboard', 'schedule', 'inbox', 'messages', 'results', 'billing', 'visits', 'activity', 'patients', 'practice', 'health']);
 async function render() {
   if (!S.user) return;
   const { name, param } = route();
-  const views = { clinician: CV, admin: AV, patient: PV }[S.user.role];
+  const views = { clinician: CV, admin: AV, patient: PV, pharmacist: RV }[S.user.role];
   const fn = views[name];
   if (!fn) { location.replace('#/' + defaultRoute()); return; }
   if (name !== 'call' && S.call) cleanupCall();
@@ -400,18 +486,49 @@ async function render() {
     if (changed) window.scrollTo(0, 0);
   } catch (e) {
     if (tok !== renderTok) return;
-    if (e.status === 401) { location.reload(); return; }
+    if (e.status === 401 || e.code) return;
     main.replaceChildren(h(`<div class="wrap"><div class="card empty"><b>That didn't load</b>${esc(e.message)}<div style="margin-top:12px"><a class="btn btn-ghost" href="#/${defaultRoute()}">Go to start</a></div></div></div>`));
   }
 }
 async function softRefresh() {
-  await refreshSummary();
-  if (S.call || S.modal) return;
-  const { name } = route();
-  const a = document.activeElement;
-  if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName) && a.value) return;
-  if (LIVE.has(name)) render();
+  if (!S.user) return;
+  S.bg = true;
+  try {
+    await refreshSummary();
+    if (S.call || S.modal) return;
+    const { name } = route();
+    const a = document.activeElement;
+    if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName) && a.value) return;
+    if (LIVE.has(name)) await render();
+  } finally { S.bg = false; }
 }
+
+/* ---------- automatic logoff (HIPAA 164.312(a)(2)(iii)) ---------- */
+const ACT_EVENTS = ['pointerdown', 'keydown', 'wheel', 'touchstart', 'scroll'];
+function markActive() {
+  S.lastActive = Date.now();
+  if (S.idleWarn) { S.idleWarn = false; closeModal(); }
+  if (S.user && Date.now() - (S.lastServerTouch || 0) > 3 * 6e4) api('/session/ping', { method: 'POST', quiet: true }).catch(() => {});
+}
+function startIdle() {
+  stopIdle();
+  S.lastActive = Date.now(); S.lastServerTouch = Date.now();
+  ACT_EVENTS.forEach(ev => window.addEventListener(ev, markActive, { passive: true, capture: true }));
+  S.idleTimer = setInterval(() => {
+    if (!S.user) return;
+    const idleMs = (S.meta && S.meta.idleMs) || 15 * 6e4;
+    if (S.call) { S.lastActive = Date.now(); return; }      // an active video visit counts as activity
+    const idle = Date.now() - S.lastActive, left = Math.ceil((idleMs - idle) / 1000);
+    if (idle >= idleMs) { api('/logout', { method: 'POST', quiet: true }).catch(() => {}); signedOut('You were signed out after ' + Math.round(idleMs / 6e4) + (Math.round(idleMs / 6e4) === 1 ? ' minute' : ' minutes') + ' of inactivity to protect health information.'); return; }
+    if (left <= 60 && !S.idleWarn) {
+      S.idleWarn = true;
+      modal({ title: 'Are you still there?', body: `<p>For privacy, you will be signed out in <b id="idleLeft">${left}</b> seconds.</p>`,
+        actions: [{ label: 'Sign out', onClick: () => { S.idleWarn = false; $('#logoutBtn') && $('#logoutBtn').click(); } }, { label: 'Stay signed in', kind: 'btn-primary', onClick: () => { S.idleWarn = false; S.lastActive = Date.now(); api('/session/ping', { method: 'POST' }).catch(() => {}); } }] });
+    }
+    const el = $('#idleLeft'); if (el) el.textContent = Math.max(0, left);
+  }, 1000);
+}
+function stopIdle() { if (S.idleTimer) clearInterval(S.idleTimer); S.idleTimer = null; S.idleWarn = false; ACT_EVENTS.forEach(ev => window.removeEventListener(ev, markActive, { capture: true })); }
 
 /* websocket */
 function connectWS() {
@@ -846,8 +963,9 @@ PV.health = async tab => {
     const hist = card('Refill requests', h('<div class="list"></div>'));
     refills.forEach(r => hist.querySelector('.list').append(h(`<div class="li"><div class="main"><div class="t">${esc(r.medication)}</div><div class="sub">${esc(r.pharmacy)} · requested ${fmtDate(r.createdAt)}${r.decisionNote ? ' · ' + esc(r.decisionNote) : ''}</div></div><span class="pill ${r.status === 'approved' ? 'good' : r.status === 'denied' ? 'crit' : 'warn'}">${r.status[0].toUpperCase() + r.status.slice(1)}</span></div>`)));
     if (!refills.length) hist.querySelector('.list').append(emptyState('No refill requests'));
-    const rx = card('Prescriptions sent to your pharmacy', h('<div class="list"></div>'));
-    prescriptions.slice(0, 8).forEach(r => rx.querySelector('.list').append(h(`<div class="li"><div class="main"><div class="t">${esc(r.name)}</div><div class="sub">${esc(r.directions)} · ${esc(r.pharmacy)}</div></div><div class="end">${fmtDate(r.createdAt)}</div></div>`)));
+    const rx = card('Prescriptions', h('<div class="list"></div>'));
+    rx.querySelector('.card-head').append(h('<span class="small muted">Sent to every pharmacy in the network</span>'));
+    prescriptions.filter(r => r.status !== 'cancelled').slice(0, 10).forEach(r => rx.querySelector('.list').append(h(`<div class="li"><span class="ico">${ic('pill')}</span><div class="main"><div class="t">${esc(r.name)}</div><div class="sub">${esc(r.directions)}${r.quantity ? ' · ' + esc(r.quantity) : ''} · ${esc(r.prescriberName || '')}</div></div><div class="end">${rxStatusPill(r)}<span>${fmtDate(r.createdAt)}</span></div></div>`)));
     if (!prescriptions.length) rx.querySelector('.list').append(emptyState('No prescriptions yet'));
     body = h('<div class="stack"></div>'); body.append(medCard, hist, rx);
   }
@@ -1091,13 +1209,13 @@ function reviewResult(l) {
 CV.patients = async () => {
   const { patients } = await api('/patients');
   const search = h(`<input type="search" placeholder="Search by name or MRN" aria-label="Search patients" style="max-width:320px">`);
-  const tb = h(`<div class="card"><div class="table-wrap"><table class="t"><thead><tr><th>Patient</th><th>Age · sex</th><th>Insurance</th><th>Conditions</th><th>Next visit</th><th>Last visit</th><th class="num">Balance</th></tr></thead><tbody></tbody></table></div></div>`);
+  const tb = h(`<div class="card"><div class="table-wrap"><table class="t"><thead><tr><th>Patient</th><th>Access</th><th>Age · sex</th><th>Conditions</th><th>Next visit</th><th>Last visit</th><th class="num">Balance</th></tr></thead><tbody></tbody></table></div></div>`);
   const body = tb.querySelector('tbody');
   const draw = q => {
     body.innerHTML = '';
     patients.filter(p => !q || (p.name + ' ' + (p.mrn || '')).toLowerCase().includes(q.toLowerCase())).forEach(p => {
-      const r = h(`<tr class="click"><td><div class="row"><span class="avatar">${esc(initials(p.name))}</span><div><b>${esc(p.name)}</b><div class="small faint">${esc(p.mrn || '')}</div></div></div></td><td>${esc(ageSex(p))}</td><td>${esc(p.insurer || '')}</td>
-        <td class="small">${p.conditions.map(esc).join(', ') || '<span class="faint">None</span>'}</td><td class="small">${p.nextVisit ? esc(dayLabel(p.nextVisit)) + ', ' + fmtTime(p.nextVisit) : '<span class="faint">-</span>'}</td>
+      const r = h(`<tr class="click"><td><div class="row"><span class="avatar">${esc(initials(p.name))}</span><div><b>${esc(p.name)}</b><div class="small faint">${esc(p.mrn || '')}</div></div></div></td><td>${accessPill(p.access, p.primaryClinicianName)}</td><td>${esc(ageSex(p))}</td>
+        <td class="small">${(p.conditions || []).map(esc).join(', ') || '<span class="faint">None</span>'}</td><td class="small">${p.nextVisit ? esc(dayLabel(p.nextVisit)) + ', ' + fmtTime(p.nextVisit) : '<span class="faint">-</span>'}</td>
         <td class="small">${p.lastVisit ? fmtDate(p.lastVisit) : '<span class="faint">-</span>'}</td><td class="num">${p.balance ? money(p.balance) : '<span class="faint">-</span>'}</td></tr>`);
       r.onclick = () => go('chart/' + p.id);
       body.append(r);
@@ -1106,7 +1224,7 @@ CV.patients = async () => {
   };
   search.oninput = () => draw(search.value.trim());
   draw('');
-  return wrap(pageHead('Patient panel', 'Patients', patients.length + ' patients in your practice.', [search]), tb);
+  return wrap(pageHead('Patient panel', 'Patients', patients.length + ' patients on your care team. Only you, and doctors you refer to, can open these charts.', [search, btn('Emergency access', 'btn-danger-ghost', emergencyDialog, 'alert'), btn('New patient', 'btn-primary', () => registerPatientDialog(), 'plus')]), tb);
 };
 
 /* ---------- chart ---------- */
@@ -1115,11 +1233,12 @@ CV.chart = async param => {
   const C = await api('/patients/' + pid + '/chart' + (S.chartSeen === pid ? '?log=0' : ''));
   S.chartSeen = pid;
   const p = C.patient;
-  const banner = h(`<div class="card banner"><span class="avatar lg">${esc(initials(p.name))}</span><div style="flex:1;min-width:220px"><h2>${esc(p.name)}</h2>
+  const accessBadge = C.access === 'emergency' ? `<span class="pill crit">${ic('alert', 12)} Emergency access, logged</span>` : C.access === 'referral' ? `<span class="pill info">Referred to you</span>` : '';
+  const banner = h(`<div class="card banner"><span class="avatar lg">${esc(initials(p.name))}</span><div style="flex:1;min-width:220px"><h2>${esc(p.name)} ${accessBadge}</h2>
     <div class="facts"><span><b>${esc(p.mrn || '-')}</b> MRN</span><span><b>${p.dob ? fmtDate(p.dob) : '-'}</b> (${esc(ageSex(p))})</span><span><b>${esc(p.insurer || '-')}</b></span><span><b>${esc(p.phone || '-')}</b></span></div></div>
     <div class="wrapflex" style="align-items:center">${(p.allergies || []).length ? p.allergies.map(a => `<span class="chip allergy">${ic('alert', 13)}${esc(a.name)}</span>`).join('') : '<span class="pill good">No known allergies</span>'}</div><div class="actions row"></div></div>`);
   banner.querySelector('.actions').append(btn('Message', 'btn-ghost btn-sm', () => composeMessage({ patientId: p.id, patientName: p.name }), 'msg'), btn('Schedule', 'btn-primary btn-sm', () => newApptDialog({ patientId: p.id }), 'cal'));
-  const tabs = h(`<div class="tabs" style="margin-top:16px">${[['summary', 'Summary'], ['visits', 'Visits'], ['results', 'Results'], ['messages', 'Messages'], ['billing', 'Billing']].map(([k, l]) => `<button class="${k === tab ? 'on' : ''}" data-t="${k}">${l}</button>`).join('')}</div>`);
+  const tabs = h(`<div class="tabs" style="margin-top:16px">${[['summary', 'Summary'], ['visits', 'Visits'], ['results', 'Results'], ['messages', 'Messages'], ['careteam', 'Care team'], ['billing', 'Billing']].map(([k, l]) => `<button class="${k === tab ? 'on' : ''}" data-t="${k}">${l}</button>`).join('')}</div>`);
   tabs.querySelectorAll('button').forEach(b => b.onclick = () => go('chart/' + pid + '/' + b.dataset.t));
   const save = async patch => { await api('/patients/' + pid, { method: 'PATCH', body: patch }); toast('Chart updated'); render(); };
   let body;
@@ -1150,6 +1269,7 @@ CV.chart = async param => {
     if (!C.threads.length) body.querySelector('.list').append(emptyState('No messages with this patient'));
   }
   if (tab === 'billing') body = card(null, invoiceTable(C.invoices, false));
+  if (tab === 'careteam') body = careTeamPanel(p, C);
   return wrap(h(`<a class="linkbtn" href="#/patients" style="display:inline-flex;align-items:center;gap:4px;margin-bottom:12px">${ic('back', 15)} Patients</a>`), banner, tabs, body);
 };
 function chartSummary(p, C, save) {
@@ -1187,7 +1307,7 @@ function chartSummary(p, C, save) {
   const gl = glucoseChart(p.vitals, 160); if (gl) { vb.append(h('<h4 class="lbl" style="margin:14px 0 6px">Blood sugar (mmol/L)</h4>')); vb.append(gl); }
   vit.style.gridColumn = '1 / -1';
   g.append(vit);
-  const rx = card('Recent prescriptions', h(`<div class="list">${C.prescriptions.slice(0, 6).map(r => `<div class="li"><div class="main"><div class="t">${esc(r.name)}</div><div class="sub">${esc(r.directions)} · ${esc(r.pharmacy)} · ${r.source === 'refill' ? 'refill' : 'visit'}</div></div><div class="end">${fmtDate(r.createdAt)}</div></div>`).join('') || '<div class="empty">None</div>'}</div>`));
+  const rx = card('Prescriptions and pharmacy status', h(`<div class="list">${C.prescriptions.slice(0, 8).map(r => `<div class="li"><span class="ico">${ic('pill')}</span><div class="main"><div class="t">${esc(r.name)}</div><div class="sub">${esc(r.directions)} · ${esc(r.prescriberName)} · ${esc(r.source)}</div></div><div class="end">${rxStatusPill(r)}<span>${fmtDate(r.createdAt)}</span></div></div>`).join('') || '<div class="empty">None</div>'}</div>`));
   rx.style.gridColumn = '1 / -1';
   g.append(rx);
   return g;
@@ -1317,12 +1437,16 @@ CV.encounter = async aid => {
   const rxBody = h(`<div class="card-body"><div class="list" id="rxList"></div>
     <form class="frow" style="margin-top:12px;align-items:end"><div class="field" style="margin:0"><label for="rx_n">Medication and strength</label><input id="rx_n" type="text" placeholder="e.g. Amlodipine 5 mg tablets"></div>
     <div class="field" style="margin:0"><label for="rx_d">Directions</label><input id="rx_d" type="text" placeholder="e.g. Once daily"></div>
-    <div class="field" style="margin:0"><label for="rx_p">Pharmacy</label><select id="rx_p">${S.meta.pharmacies.map(x => `<option>${esc(x)}</option>`).join('')}</select></div>
-    <button class="btn btn-ghost" type="submit">${ic('plus', 15)}Add</button></form></div>`);
+    <div class="field" style="margin:0"><label for="rx_q">Quantity</label><input id="rx_q" type="text" placeholder="e.g. 30 tablets"></div>
+    <div class="field" style="margin:0"><label for="rx_p">Preferred pharmacy</label><select id="rx_p"><option value="">Any pharmacy</option>${S.meta.pharmacies.map(x => `<option ${x === p.preferredPharmacy ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
+    <button class="btn btn-primary" type="submit">${ic('send', 15)}Send to pharmacies</button></form>
+    <p class="small muted" style="margin-top:8px">${ic('shield', 12)} Each prescription goes straight to the whole pharmacy network. Whichever pharmacy has it in stock can fill it.</p></div>`);
   rxC.append(rxBody);
   const drawRx = () => {
     const l = rxBody.querySelector('#rxList'); l.innerHTML = '';
-    a.prescriptions.forEach(r => { const row = h(`<div class="li" style="padding:10px 0"><span class="ico">${ic('pill')}</span><div class="main"><div class="t">${esc(r.name)}</div><div class="sub">${esc(r.directions)} · ${esc(r.pharmacy)}</div></div></div>`); row.append(btn('Remove', 'btn-ghost btn-sm', async () => { await api('/prescriptions/' + r.id, { method: 'DELETE' }); a.prescriptions = a.prescriptions.filter(z => z.id !== r.id); drawRx(); })); l.append(row); });
+    a.prescriptions.forEach(r => { const row = h(`<div class="li" style="padding:10px 0"><span class="ico">${ic('pill')}</span><div class="main"><div class="t">${esc(r.name)}</div><div class="sub">${esc(r.directions)}${r.quantity ? ' · ' + esc(r.quantity) : ''}${r.preferredPharmacy ? ' · prefers ' + esc(r.preferredPharmacy) : ''}</div></div><div class="end">${rxStatusPill(r)}</div></div>`);
+      if (r.status === 'sent') row.append(btn('Cancel', 'btn-ghost btn-sm', async () => { await api('/prescriptions/' + r.id, { method: 'DELETE' }); a.prescriptions = a.prescriptions.filter(z => z.id !== r.id); drawRx(); toast('Prescription cancelled. Pharmacies were notified.'); }));
+      l.append(row); });
     if (!a.prescriptions.length) l.append(h('<p class="muted small">No prescriptions for this visit.</p>'));
     const allergyWarn = (p.allergies || []).map(x => x.name.toLowerCase());
     rxBody.querySelectorAll('.allergy-warn').forEach(e => e.remove());
@@ -1331,7 +1455,7 @@ CV.encounter = async aid => {
   drawRx();
   rxBody.querySelector('form').onsubmit = async e => {
     e.preventDefault(); const f = e.target;
-    try { const { prescription } = await api('/appointments/' + a.id + '/prescriptions', { body: { name: val(f, '#rx_n'), directions: val(f, '#rx_d'), pharmacy: val(f, '#rx_p') } }); a.prescriptions.push(prescription); f.reset(); drawRx(); toast('Prescription added'); }
+    try { const { prescription } = await api('/appointments/' + a.id + '/prescriptions', { body: { name: val(f, '#rx_n'), directions: val(f, '#rx_d'), quantity: val(f, '#rx_q'), pharmacy: val(f, '#rx_p') } }); a.prescriptions.push(prescription); f.reset(); drawRx(); toast('Sent to the pharmacy network'); }
     catch (err) { toast(err.message, true); }
   };
 
@@ -1388,11 +1512,15 @@ CV.billing = async filter => {
 };
 
 CV.activity = async () => {
-  const { activity } = await api('/activity');
+  const { activity, integrity } = await api('/activity');
+  const flagPill = f => f ? `<span class="pill ${f === 'emergency' || f === 'denied' ? 'crit' : f === 'security' ? 'warn' : 'info'}">${esc(f)}</span>` : '';
+  const badge = integrity.ok ? h(`<div class="callout good" style="margin-bottom:16px">${ic('shield', 18)}<div><b>Audit trail intact.</b> All ${integrity.checked} entries are hash-chained and verified; none have been edited or removed.</div></div>`)
+    : h(`<div class="callout crit" style="margin-bottom:16px">${ic('alert', 18)}<div><b>Audit trail integrity check failed</b> at entry ${integrity.brokenAt + 1} (${fmtDT(integrity.at)}). Report this to your security officer.</div></div>`);
   const t = h(`<div class="card"><div class="table-wrap"><table class="t"><thead><tr><th>When</th><th>User</th><th>Action</th><th>Detail</th></tr></thead><tbody>${
-    activity.map(e => `<tr><td class="tnum small">${fmtDT(e.at)}</td><td>${esc(e.who)}</td><td><b>${esc(e.action)}</b></td><td class="small muted">${esc(e.detail)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No activity yet</td></tr>'
+    activity.map(e => `<tr><td class="tnum small">${fmtDT(e.at)}</td><td>${esc(e.who)}</td><td><b>${esc(e.action)}</b> ${flagPill(e.flag)}</td><td class="small muted">${esc(e.detail)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No activity yet</td></tr>'
   }</tbody></table></div></div>`);
-  return wrap(pageHead('Compliance', 'Activity log', 'Every sign-in, chart access and clinical action, with who did it and when. Showing the latest 40 events.'), t);
+  const scope = S.user.role === 'pharmacist' ? S.user.pharmacy : (S.user.practiceName || 'your practice');
+  return wrap(pageHead('Compliance', S.user.role === 'pharmacist' ? 'Dispensing log' : 'Activity log', 'Sign-ins, record access and clinical actions for ' + esc(scope) + '. Latest 60 events.'), badge, t);
 };
 
 /* ======================= FRONT DESK / ADMIN ======================= */
@@ -1475,13 +1603,15 @@ function registerPatientDialog(after) {
     <div class="field" style="margin:0"><label for="rp_phone">Mobile</label><input id="rp_phone" type="tel" placeholder="(473) 000-0000"></div></div>
     <div class="field"><label for="rp_addr">Address</label><input id="rp_addr" type="text" placeholder="e.g. Grand Anse, St. George"></div>
     <div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="rp_ins">Insurance</label><select id="rp_ins">${S.meta.insurers.map(i => `<option>${esc(i)}</option>`).join('')}</select></div>
-    <div class="field" style="margin:0"><label for="rp_pol">Policy number</label><input id="rp_pol" type="text"></div></div><div id="rp_out"></div></div>`);
+    <div class="field" style="margin:0"><label for="rp_pol">Policy number</label><input id="rp_pol" type="text"></div></div>
+    ${S.user.role === 'admin' ? `<div class="field"><label for="rp_doc">Assigned doctor</label><select id="rp_doc">${S.meta.clinicians.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>` : ''}
+    <p class="small muted" style="margin-top:10px">${ic('shield', 12)} The patient gets a temporary password and must set their own at first sign-in.</p><div id="rp_out"></div></div>`);
   let created = null;
   modal({ title: 'Register new patient', body, wide: true, actions: [{ label: 'Close', onClick: () => { if (created && after) setTimeout(() => after(created), 0); else render(); } }, { label: 'Register patient', kind: 'btn-primary', icon: 'plus', onClick: async b => {
     const out = b.querySelector('#rp_out'); out.innerHTML = '';
     if (created) return false;
     try {
-      const r = await api('/patients', { body: { name: val(b, '#rp_name'), email: val(b, '#rp_email'), dob: val(b, '#rp_dob'), sex: val(b, '#rp_sex'), phone: val(b, '#rp_phone'), address: val(b, '#rp_addr'), insurer: val(b, '#rp_ins'), policyNo: val(b, '#rp_pol') } });
+      const r = await api('/patients', { body: { name: val(b, '#rp_name'), email: val(b, '#rp_email'), dob: val(b, '#rp_dob'), sex: val(b, '#rp_sex'), phone: val(b, '#rp_phone'), address: val(b, '#rp_addr'), insurer: val(b, '#rp_ins'), policyNo: val(b, '#rp_pol'), clinicianId: val(b, '#rp_doc') } });
       created = r.patient;
       out.append(credBox(`${r.patient.name} registered as ${r.patient.mrn}`, [['Portal email', r.patient.email], ['Temporary password', r.tempPassword]]));
       b.querySelectorAll('input,select').forEach(x => x.disabled = true);
@@ -1627,31 +1757,219 @@ AV.patient = async pid => {
 
 AV.billing = p => CV.billing(p);
 AV.activity = () => CV.activity();
-AV.staff = async () => {
-  const { staff } = await api('/staff');
-  const t = h(`<div class="card"><div class="table-wrap"><table class="t"><thead><tr><th>Name</th><th>Role</th><th>Email</th><th>Today</th><th>Since</th><th></th></tr></thead><tbody>${staff.map(u => `<tr><td><div class="row"><span class="avatar">${esc(initials(u.name))}</span><b>${esc(u.name)}</b></div></td>
-    <td>${u.role === 'clinician' ? `<span class="pill accent">Clinician</span> <span class="small muted">${esc(u.specialty || '')}</span>` : `<span class="pill info">Front desk</span> <span class="small muted">${esc(u.title || '')}</span>`}</td>
-    <td class="small">${esc(u.email)}</td><td class="tnum">${u.today == null ? '-' : u.today + ' appts'}</td><td class="small">${fmtDate(u.createdAt)}</td><td class="num" data-u="${u.id}"></td></tr>`).join('')}</tbody></table></div></div>`);
-  staff.filter(u => u.role === 'clinician').forEach(u => t.querySelector(`td[data-u="${u.id}"]`).append(btn('Book', 'btn-ghost btn-sm', () => bookDialog({ clinicianId: u.id }), 'cal')));
+/* ======================= SHARED: prescription + access badges ======================= */
+function rxStatusPill(r) {
+  if (r.status === 'dispensed') return `<span class="pill good" title="Dispensed ${r.dispensedAt ? fmtDT(r.dispensedAt) : ''}">${ic('check', 12)} Dispensed · ${esc(r.dispensedPharmacy || '')}</span>`;
+  if (r.status === 'cancelled') return `<span class="pill neutral">Cancelled</span>`;
+  const out = (r.unavailableAt || []).length;
+  return `<span class="pill warn">${ic('send', 12)} At pharmacies${out ? ' · out of stock at ' + out : ''}</span>`;
+}
+function accessPill(access, primaryName) {
+  if (access === 'primary') return '<span class="pill accent">Primary</span>';
+  if (access === 'referral') return `<span class="pill info" title="Primary: ${esc(primaryName || '')}">Referred</span>`;
+  if (access === 'emergency') return '<span class="pill crit">Emergency</span>';
+  return '<span class="pill neutral">-</span>';
+}
+
+/* ======================= CARE TEAM, REFERRALS, EMERGENCY ACCESS ======================= */
+function careTeamPanel(p, C) {
+  const wrapEl = h('<div class="grid g2"></div>');
+  const team = card('Care team', h('<div class="list"></div>'));
+  team.querySelector('.card-head').append(h('<span class="small muted">Only these doctors can open this chart</span>'));
+  C.careTeam.forEach(c => team.querySelector('.list').append(h(`<div class="li"><span class="avatar">${esc(initials(c.name))}</span><div class="main"><div class="t">${esc(c.name)} ${c.id === p.primaryClinicianId ? '<span class="pill accent">Primary</span>' : ''}</div><div class="sub">${esc(c.specialty || '')} · ${esc(c.practiceName || '')}</div></div></div>`)));
+  const ref = card('Refer this patient');
+  const choices = (S.meta.directory || []).filter(d => !C.careTeam.some(c => c.id === d.id));
+  const f = h(`<form class="card-body"><p class="small muted" style="margin-bottom:10px">The doctor you refer to can open this chart, message the patient and prescribe. Their front desk can schedule. You can end the referral at any time.</p>
+    <div class="field"><label for="rf_to">Refer to</label><select id="rf_to">${choices.map(d => `<option value="${d.id}">${esc(d.name)} · ${esc(d.specialty || '')} · ${esc(d.practiceName || '')}</option>`).join('') || '<option value="">No other doctors available</option>'}</select></div>
+    <div class="field"><label for="rf_why">Reason</label><textarea id="rf_why" rows="3" placeholder="e.g. Review of diabetes control and cholesterol"></textarea></div>
+    <button class="btn btn-primary" type="submit" style="margin-top:12px" ${choices.length ? '' : 'disabled'}>${ic('send', 15)}Send referral</button></form>`);
+  f.onsubmit = async e => { e.preventDefault(); try { await api('/patients/' + p.id + '/referrals', { body: { toId: val(f, '#rf_to'), reason: val(f, '#rf_why') } }); toast('Referral sent. The doctor now has access.'); render(); } catch (x) { toast(x.message, true); } };
+  ref.append(f);
+  const hist = card('Access history for this chart', h('<div class="list"></div>'));
+  hist.style.gridColumn = '1 / -1';
+  (C.grants || []).forEach(g => {
+    const live = g.active && (!g.expiresAt || g.expiresAt > Date.now());
+    const r = h(`<div class="li"><span class="ico" style="${g.type === 'emergency' ? 'background:var(--crit-soft);color:var(--crit)' : ''}">${ic(g.type === 'emergency' ? 'alert' : 'send')}</span><div class="main"><div class="t">${g.type === 'emergency' ? 'Emergency access: ' : 'Referral: '}${esc(g.clinicianName)} ${live ? '<span class="pill good">Active</span>' : '<span class="pill neutral">Ended</span>'}</div>
+      <div class="sub">${g.fromName ? 'From ' + esc(g.fromName) + ' · ' : ''}${esc(g.reason)} · ${fmtDT(g.createdAt)}${g.expiresAt ? ' · expires ' + fmtDT(g.expiresAt) : ''}</div></div></div>`);
+    if (live && [g.fromId, g.clinicianId, p.primaryClinicianId].includes(S.user.id)) r.append(btn('End', 'btn-ghost btn-sm', async () => {
+      if (!await confirmDialog('End this access?', g.clinicianName + ' will no longer be able to open this chart.', 'End access', 'btn-danger')) return;
+      await api('/referrals/' + g.id + '/end', { method: 'POST' }); toast('Access ended'); g.clinicianId === S.user.id ? go('patients') : render();
+    }));
+    hist.querySelector('.list').append(r);
+  });
+  if (!(C.grants || []).length) hist.querySelector('.list').append(emptyState('No referrals', 'This chart is visible to the primary doctor only.'));
+  wrapEl.append(team, ref, hist);
+  return wrapEl;
+}
+function emergencyDialog() {
+  const body = h(`<div><div class="callout crit" style="margin-bottom:14px">${ic('alert', 18)}<div><b>Break-glass access.</b> Use only when you must treat a patient who is not on your care team. Access lasts 24 hours, is flagged in the audit log, the patient's own doctor is alerted, and the patient can see it.</div></div>
+    <div class="frow"><div class="field" style="margin:0"><label for="eg_mrn">Patient MRN</label><input id="eg_mrn" placeholder="TG-10000" autocomplete="off"></div><div class="field" style="margin:0"><label for="eg_dob">Date of birth</label><input id="eg_dob" type="date"></div></div>
+    <div class="field"><label for="eg_why">Clinical reason</label><textarea id="eg_why" rows="3" placeholder="Describe the emergency"></textarea></div><div id="eg_err"></div></div>`);
+  modal({ title: 'Emergency access', body, actions: [{ label: 'Cancel' }, { label: 'Open chart', kind: 'btn-danger', icon: 'alert', onClick: async b => {
+    try { const r = await api('/emergency-access', { body: { mrn: val(b, '#eg_mrn'), dob: val(b, '#eg_dob'), reason: val(b, '#eg_why') } }); toast(r.already ? 'This patient is already on your care team' : 'Emergency access granted for 24 hours. This has been logged.'); go('chart/' + r.patientId); }
+    catch (x) { b.querySelector('#eg_err').innerHTML = `<div class="err">${esc(x.message)}</div>`; return false; }
+  } }] });
+}
+
+/* ======================= MY PRACTICE (doctor creates and controls their own front desk) ======================= */
+async function practicePage() {
+  const { practice, staff, isOwner } = await api('/practice');
+  const docs = staff.filter(u => u.role === 'clinician'), desk = staff.filter(u => u.role === 'admin');
+  const info = card(null, h(`<div class="card-pad"><div class="row" style="gap:14px;flex-wrap:wrap"><span class="avatar lg">${esc(initials(practice.name))}</span><div style="flex:1;min-width:200px"><h2>${esc(practice.name)}</h2>
+    <div class="small muted">${docs.map(d => esc(d.name)).join(', ')} · ${desk.length} front-desk account${desk.length === 1 ? '' : 's'}</div></div></div>
+    <div class="callout info small" style="margin-top:14px">${ic('shield', 16)}<div>Your front desk sees only your practice's patients, schedule and billing. They cannot see clinical notes, results, messages or prescriptions, and other practices cannot see your staff.</div></div></div>`));
+  const t = h(`<div class="card"><div class="card-head"><h3>Front-desk staff</h3></div><div class="table-wrap"><table class="t"><thead><tr><th>Name</th><th>Email</th><th>Status</th><th>Two-step</th><th>Added</th><th></th></tr></thead><tbody></tbody></table></div></div>`);
+  const tb = t.querySelector('tbody');
+  desk.forEach(u => {
+    const st = u.disabled ? '<span class="pill neutral">Disabled</span>' : u.mustChangePassword ? '<span class="pill warn">Awaiting first sign-in</span>' : '<span class="pill good">Active</span>';
+    const r = h(`<tr><td><div class="row"><span class="avatar">${esc(initials(u.name))}</span><div><b>${esc(u.name)}</b><div class="small faint">${esc(u.title || '')}</div></div></div></td><td class="small">${esc(u.email)}</td><td>${st}</td><td>${u.mfaEnabled ? '<span class="pill good">On</span>' : '<span class="pill neutral">Off</span>'}</td><td class="small">${fmtDate(u.createdAt)}</td><td class="num"></td></tr>`);
+    const cell = r.lastElementChild;
+    if (isOwner) {
+      cell.append(btn('Reset sign-in', 'btn-ghost btn-sm', async () => {
+        if (!await confirmDialog('Reset ' + u.name + '\'s sign-in?', 'They will be signed out everywhere, two-step verification will be cleared, and they must set a new password.', 'Reset')) return;
+        const r2 = await api('/practice/admins/' + u.id + '/reset', { method: 'POST' });
+        modal({ title: 'New temporary password', body: credBox(u.name, [['Email', u.email], ['Temporary password', r2.tempPassword]]), actions: [{ label: 'Done', kind: 'btn-primary', onClick: () => render() }] });
+      }));
+      cell.append(btn(u.disabled ? 'Enable' : 'Disable', u.disabled ? 'btn-ghost btn-sm' : 'btn-danger-ghost btn-sm', async () => {
+        await api('/practice/admins/' + u.id + '/status', { body: { disabled: !u.disabled } }); toast(u.disabled ? 'Account enabled' : 'Account disabled and signed out'); render();
+      }));
+    }
+    tb.append(r);
+  });
+  if (!desk.length) tb.append(h(`<tr><td colspan="6" class="muted">No front-desk staff yet.${isOwner ? ' Add your first one.' : ''}</td></tr>`));
   const add = () => {
-    const body = h(`<div><div class="seg" style="margin:0 0 12px"><button type="button" class="on" data-r="clinician">Clinician</button><button type="button" data-r="admin">Front desk</button></div>
-      <div class="frow"><div class="field" style="margin:0"><label for="sf_name">Full name</label><input id="sf_name"></div><div class="field" style="margin:0"><label for="sf_email">Email</label><input id="sf_email" type="email"></div></div>
-      <div class="field"><label for="sf_spec" id="sf_lbl">Specialty</label><input id="sf_spec" placeholder="e.g. Paediatrics"></div><div id="sf_out"></div></div>`);
-    let role = 'clinician', done = false;
-    body.querySelectorAll('.seg button').forEach(b => b.onclick = () => { role = b.dataset.r; body.querySelectorAll('.seg button').forEach(x => x.classList.toggle('on', x === b)); body.querySelector('#sf_lbl').textContent = role === 'clinician' ? 'Specialty' : 'Job title'; });
-    modal({ title: 'Add staff account', body, actions: [{ label: 'Close', onClick: () => { if (done) { api('/meta').then(m => { S.meta = m; render(); }); } } }, { label: 'Create account', kind: 'btn-primary', onClick: async b => {
+    const body = h(`<div><div class="frow"><div class="field" style="margin:0"><label for="na_n">Full name</label><input id="na_n" autocomplete="off"></div><div class="field" style="margin:0"><label for="na_e">Work email</label><input id="na_e" type="email" autocomplete="off"></div></div>
+      <div class="field"><label for="na_t">Job title</label><input id="na_t" placeholder="e.g. Receptionist"></div>
+      <p class="small muted" style="margin-top:10px">${ic('shield', 12)} They get a temporary password and must choose their own at first sign-in. Access is limited to scheduling, registration and billing for ${esc(practice.name)}.</p><div id="na_out"></div></div>`);
+    let done = false;
+    modal({ title: 'Add front-desk staff', body, actions: [{ label: 'Close', onClick: () => { if (done) render(); } }, { label: 'Create account', kind: 'btn-primary', icon: 'plus', onClick: async b => {
       if (done) return false;
-      const out = b.querySelector('#sf_out'); out.innerHTML = '';
-      try {
-        const r = await api('/staff', { body: { role, name: val(b, '#sf_name'), email: val(b, '#sf_email'), specialty: val(b, '#sf_spec'), title: val(b, '#sf_spec') } });
-        done = true; out.append(credBox(r.user.name + ' added', [['Email', r.user.email], ['Temporary password', r.tempPassword]]));
-        S.modal.querySelector('.dlg-foot').lastElementChild.remove();
-      } catch (e) { out.append(h(`<div class="err">${esc(e.message)}</div>`)); }
+      const out = b.querySelector('#na_out'); out.innerHTML = '';
+      try { const r = await api('/practice/admins', { body: { name: val(b, '#na_n'), email: val(b, '#na_e'), title: val(b, '#na_t') } });
+        done = true; b.querySelectorAll('input').forEach(x => x.disabled = true); out.append(credBox(r.user.name + ' can now sign in', [['Email', r.user.email], ['Temporary password', r.tempPassword]]));
+        S.modal.querySelector('.dlg-foot').lastElementChild.remove(); }
+      catch (x) { out.append(h(`<div class="err">${esc(x.message)}</div>`)); }
       return false;
     } }] });
   };
-  return wrap(pageHead('Practice', 'Staff', 'Clinicians and front-desk accounts.', [btn('Add staff', 'btn-primary', add, 'plus')]), t);
+  return wrap(pageHead('Practice', isOwner ? 'My practice' : 'Practice', isOwner ? 'Create and manage the front-desk accounts that work under your practice.' : 'Staff at ' + esc(practice.name) + '. Only the practice doctor can add or change accounts.', isOwner ? [btn('Add front-desk staff', 'btn-primary', add, 'plus')] : []), info, h('<div style="height:16px"></div>'), t);
+}
+CV.practice = practicePage;
+AV.practice = practicePage;
+
+/* ======================= SECURITY & PRIVACY (every role) ======================= */
+async function securityPage() {
+  const me = await api('/me');
+  const u = me.user; S.user = Object.assign(S.user, u);
+  const pw = card('Password');
+  const pf = h(`<form class="card-body"><p class="small muted" style="margin-bottom:8px">${u.passwordChangedAt ? 'Last changed ' + fmtDate(u.passwordChangedAt) + '. ' : ''}Changing it signs you out on every other device.</p>
+    <div class="field"><label for="sp_cur">Current password</label><input id="sp_cur" type="password" autocomplete="current-password"></div>
+    <div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="sp_new">New password</label><input id="sp_new" type="password" autocomplete="new-password" placeholder="12+ characters, a letter and a number"></div><div class="field" style="margin:0"><label for="sp_new2">Repeat</label><input id="sp_new2" type="password" autocomplete="new-password"></div></div>
+    <button class="btn btn-primary" type="submit" style="margin-top:14px">Change password</button></form>`);
+  pf.onsubmit = async e => { e.preventDefault(); if (val(pf, '#sp_new') !== val(pf, '#sp_new2')) return toast('The new passwords do not match', true);
+    try { await api('/password', { body: { current: $('#sp_cur', pf).value, next: $('#sp_new', pf).value } }); toast('Password changed. Other devices were signed out.'); pf.reset(); } catch (x) { toast(x.message, true); } };
+  pw.append(pf);
+  const mfa = card('Two-step verification');
+  const mb = h('<div class="card-body"></div>'); mfa.append(mb);
+  if (u.mfaEnabled) {
+    mb.append(h(`<div class="callout good">${ic('shield', 18)}<div><b>On.</b> You enter a code from your authenticator app each time you sign in.</div></div>`));
+    const off = h(`<form style="margin-top:12px" novalidate><div class="frow"><div class="field" style="margin:0"><label for="mo_pw">Password</label><input id="mo_pw" type="password"></div><div class="field" style="margin:0"><label for="mo_c">Current code</label><input id="mo_c" inputmode="numeric" maxlength="7"></div></div><button class="btn btn-danger-ghost btn-sm" type="submit" style="margin-top:10px">Turn off</button></form>`);
+    off.onsubmit = async e => { e.preventDefault(); try { await api('/mfa/disable', { body: { password: $('#mo_pw', off).value, code: val(off, '#mo_c') } }); toast('Two-step verification turned off'); render(); } catch (x) { toast(x.message, true); } };
+    mb.append(off);
+  } else {
+    mb.append(h(`<p class="muted">Add a second step to sign-in using an authenticator app on your phone. ${u.role === 'patient' ? 'Recommended.' : 'Strongly recommended for anyone who handles patient records.'}</p>`));
+    mb.append(btn('Set up two-step verification', 'btn-primary', () => { mb.innerHTML = ''; mfaSetupInto(mb, () => render()); }, 'shield'));
+  }
+  const sess = card('This session', `<div class="kv"><span>Signed in</span><b>${fmtDT(me.session.startedAt)}</b></div><div class="kv"><span>Automatic sign-out</span><b>After ${Math.round(me.session.idleMs / 6e4)} minutes without activity</b></div><div class="kv"><span>Session ends at the latest</span><b>${fmtDT(me.session.expiresAt)}</b></div>
+    <p class="small muted" style="margin-top:8px">Your sign-in is kept in a secure cookie that is cleared when you close the browser.</p>`);
+  const kids = [pw, mfa, sess];
+  if (u.role === 'patient') {
+    const { entries } = await api('/me/access-log');
+    const log = card('Who has accessed your record');
+    log.querySelector('.card-head').append(btn('Download my record', 'btn-ghost btn-sm', async () => {
+      const r = await fetch('/api/me/export', { credentials: 'same-origin', cache: 'no-store' }); if (!r.ok) return toast('Could not download', true);
+      const blob = await r.blob(), a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'telecare-health-record.json'; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    }, 'doc'));
+    log.append(h(`<div class="table-wrap"><table class="t"><thead><tr><th>When</th><th>Who</th><th>Where</th><th>What</th></tr></thead><tbody>${entries.map(e => `<tr><td class="small tnum">${fmtDT(e.at)}</td><td><b>${esc(e.who)}</b></td><td class="small">${esc(e.where)}</td><td>${esc(e.action)} ${e.flag === 'emergency' ? '<span class="pill crit">Emergency</span>' : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Nobody else has accessed your record yet.</td></tr>'}</tbody></table></div>`));
+    log.style.gridColumn = '1 / -1';
+    kids.push(log);
+  }
+  const g = h('<div class="grid g2"></div>'); kids.forEach(k => g.append(k));
+  return wrap(pageHead('Account', u.role === 'patient' ? 'Privacy & security' : 'Security', u.role === 'patient' ? 'Control your sign-in and see everyone who has opened your health record.' : 'Your sign-in protections. Every access to patient data is logged.'), g);
+}
+PV.security = securityPage; CV.security = securityPage; AV.security = securityPage;
+
+/* ======================= PHARMACY NETWORK ======================= */
+const RV = {};
+RV.security = securityPage;
+RV.activity = () => CV.activity();
+RV.dashboard = async filter => {
+  filter = filter || 'open';
+  const { orders, pharmacy } = await api('/pharmacy/orders');
+  const t0 = startOfDay(new Date()).getTime();
+  const openItems = orders.flatMap(o => o.items).filter(i => i.status === 'sent').length;
+  const mineToday = orders.flatMap(o => o.items).filter(i => i.status === 'dispensed' && i.dispensedPharmacy === pharmacy && i.dispensedAt >= t0).length;
+  const kpi = (l, n, s, icon) => h(`<div class="card kpi"><div class="l">${ic(icon, 15)}${esc(l)}</div><div class="n tnum">${n}</div><div class="s">${esc(s)}</div></div>`);
+  const kp = h('<div class="kpis"></div>');
+  kp.append(kpi('Waiting to be filled', openItems, 'items across the network', 'pill'), kpi('New orders', orders.filter(o => o.status === 'open').length, 'nothing filled yet', 'send'),
+    kpi('Partly filled', orders.filter(o => o.status === 'partial').length, 'another pharmacy filled some', 'grid'), kpi('Dispensed here today', mineToday, pharmacy, 'check'));
+  const counts = { open: orders.filter(o => o.status === 'open' || o.status === 'partial').length, partial: orders.filter(o => o.status === 'partial').length, completed: orders.filter(o => o.status === 'completed').length, all: orders.length };
+  const f = h(`<div class="filters">${[['open', 'To fill'], ['partial', 'Partly filled'], ['completed', 'Completed'], ['all', 'All']].map(([k, l]) => `<button class="${k === filter ? 'on' : ''}" data-f="${k}">${l} · ${counts[k]}</button>`).join('')}</div>`);
+  f.querySelectorAll('button').forEach(b => b.onclick = () => go('dashboard/' + b.dataset.f));
+  const search = h(`<input type="search" placeholder="Search patient, MRN or medicine" aria-label="Search prescriptions" style="max-width:320px">`);
+  const list = h('<div class="stack"></div>');
+  const shown = orders.filter(o => filter === 'all' || (filter === 'open' ? (o.status === 'open' || o.status === 'partial') : o.status === filter));
+  const draw = q => {
+    list.innerHTML = '';
+    shown.filter(o => !q || (o.patient.name + ' ' + o.patient.mrn + ' ' + o.items.map(i => i.name).join(' ')).toLowerCase().includes(q.toLowerCase())).forEach(o => list.append(orderCard(o, pharmacy)));
+    if (!list.children.length) list.append(card(null, emptyState(filter === 'open' ? 'All caught up' : 'Nothing here', filter === 'open' ? 'Every prescription in the network has been filled.' : 'No prescriptions match.')));
+  };
+  search.oninput = () => draw(search.value.trim()); draw('');
+  return wrap(pageHead(pharmacy, 'Prescription queue', 'Every e-prescription from every doctor arrives here. Items another pharmacy has filled are checked off for everyone.', [search]), kp, f, list);
 };
+function orderCard(o, myPharmacy) {
+  const c = h(`<div class="card rx-order ${o.status}"></div>`);
+  const allergies = o.patient.allergies.length ? o.patient.allergies.map(a => `<span class="chip allergy">${ic('alert', 12)}${esc(a.name)}${a.reaction ? ' · ' + esc(a.reaction) : ''}</span>`).join('') : '<span class="pill good">No known allergies</span>';
+  const statusTag = { open: '<span class="pill warn">New</span>', partial: `<span class="pill info">Partly filled · ${o.filled} of ${o.total}</span>`, completed: '<span class="pill good">Completed</span>' }[o.status];
+  c.append(h(`<div class="card-head" style="align-items:flex-start;flex-wrap:wrap"><div style="min-width:0"><div class="row" style="gap:8px;flex-wrap:wrap"><h3 style="font-size:16.5px">${esc(o.patient.name)}</h3>${statusTag}</div>
+    <div class="small muted">DOB ${o.patient.dob ? fmtDate(o.patient.dob) : '-'} · ${esc(o.patient.sex || '')} · MRN ${esc(o.patient.mrn || '')} · ${esc(o.patient.phone || '')}</div>
+    <div class="small muted">${esc(o.prescriber.name)}${o.prescriber.credentials ? ', ' + esc(o.prescriber.credentials) : ''} · ${esc(o.prescriber.practiceName)} · ${rel(o.createdAt)}${o.preferredPharmacy ? ' · patient prefers <b>' + esc(o.preferredPharmacy) + '</b>' : ''}</div></div>
+    <div class="wrapflex">${allergies}</div></div>`));
+  const l = h('<div class="list" style="margin-top:8px"></div>'); c.append(l);
+  o.items.forEach(i => {
+    const row = h(`<div class="li rx-item ${i.status}"><span class="tick">${i.status === 'dispensed' ? ic('check', 15) : ''}</span><div class="main"><div class="t">${esc(i.name)}</div><div class="sub">${esc(i.directions)}${i.quantity ? ' · ' + esc(i.quantity) : ''}</div>
+      ${i.status === 'dispensed' ? `<div class="small" style="color:var(--good);font-weight:600">Dispensed at ${esc(i.dispensedPharmacy)}${i.dispensedByName ? ' by ' + esc(i.dispensedByName) : ''} · ${fmtDT(i.dispensedAt)}</div>` : ''}
+      ${i.status === 'cancelled' ? '<div class="small faint">Cancelled by the prescriber</div>' : ''}
+      ${i.status === 'sent' && i.unavailableAt.length ? `<div class="small" style="color:var(--warn)">Out of stock at ${i.unavailableAt.map(esc).join(', ')}</div>` : ''}</div><div class="wrapflex acts"></div></div>`);
+    const acts = row.querySelector('.acts');
+    if (i.status === 'sent') {
+      const outHere = i.unavailableAt.includes(myPharmacy);
+      acts.append(btn(outHere ? 'Back in stock' : 'Out of stock here', 'btn-ghost btn-sm', async () => { await api('/pharmacy/items/' + i.id + '/unavailable', { method: 'POST' }); toast(outHere ? 'Marked in stock' : 'Other pharmacies can see you are out of stock'); render(); }));
+      acts.append(btn('Dispense', 'btn-primary btn-sm', () => dispenseDialog(o, i), 'check'));
+    }
+    if (i.status === 'dispensed' && i.dispensedPharmacy === myPharmacy && Date.now() - i.dispensedAt < 30 * 6e4) acts.append(btn('Undo', 'btn-ghost btn-sm', () => undoDispense(i)));
+    l.append(row);
+  });
+  return c;
+}
+function dispenseDialog(o, i) {
+  const body = h(`<div>
+    <div class="card-pad" style="background:var(--surface-2);border-radius:14px"><div class="t" style="font-weight:700;font-size:16px">${esc(i.name)}</div><div class="small muted">${esc(i.directions)}${i.quantity ? ' · ' + esc(i.quantity) : ''}</div>
+    <div class="small muted" style="margin-top:6px">For <b style="color:var(--fg)">${esc(o.patient.name)}</b> · DOB ${o.patient.dob ? fmtDate(o.patient.dob) : '-'} · ${esc(o.prescriber.name)}</div></div>
+    ${o.patient.allergies.length ? `<div class="callout crit" style="margin-top:12px">${ic('alert', 18)}<div><b>Allergies:</b> ${o.patient.allergies.map(a => esc(a.name) + (a.reaction ? ' (' + esc(a.reaction) + ')' : '')).join(', ')}. Check for interactions before dispensing.</div></div>` : ''}
+    <div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="dp_q">Quantity dispensed</label><input id="dp_q" value="${esc(i.quantity || '')}"></div><div class="field" style="margin:0"><label for="dp_n">Note (optional)</label><input id="dp_n" placeholder="e.g. Generic substituted, counselled"></div></div>
+    <label class="check" style="margin-top:14px"><input type="checkbox" id="dp_id"> I confirmed the patient's full name and date of birth.</label>
+    <p class="small muted" style="margin-top:8px">Once dispensed, this item is checked off for every pharmacy so it cannot be filled twice.</p><div id="dp_err"></div></div>`);
+  modal({ title: 'Dispense', body, wide: true, actions: [{ label: 'Cancel' }, { label: 'Confirm dispensed', kind: 'btn-primary', icon: 'check', onClick: async b => {
+    if (!b.querySelector('#dp_id').checked) { b.querySelector('#dp_err').innerHTML = '<div class="err">Confirm the patient\'s identity first.</div>'; return false; }
+    try { await api('/pharmacy/items/' + i.id + '/dispense', { body: { verifiedIdentity: true, quantity: val(b, '#dp_q'), note: val(b, '#dp_n') } }); toast(i.name + ' dispensed. Checked off for all pharmacies.'); render(); }
+    catch (x) { b.querySelector('#dp_err').innerHTML = `<div class="err">${esc(x.message)}</div>`; if (x.status === 409) setTimeout(() => { closeModal(); render(); }, 1600); return false; }
+  } }] });
+}
+function undoDispense(i) {
+  const body = h(`<div><p class="muted">Only use this to correct a mistake. The item goes back to the network queue, and the correction is logged.</p><div class="field"><label for="ud_r">Reason</label><input id="ud_r" placeholder="e.g. Recorded on the wrong item"></div></div>`);
+  modal({ title: 'Undo dispensing', body, actions: [{ label: 'Keep' }, { label: 'Undo', kind: 'btn-danger', onClick: async b => { await api('/pharmacy/items/' + i.id + '/undo', { body: { reason: val(b, '#ud_r') } }); toast('Correction recorded'); render(); } }] });
+}
 
 /* ======================= VIDEO VISIT (WebRTC) ======================= */
 PV.call = aid => callPage(aid);
@@ -1678,6 +1996,7 @@ async function callPage(aid) {
   grid.querySelector('#cForm').onsubmit = e => { e.preventDefault(); const i = grid.querySelector('#cIn'); const t = i.value.trim(); if (!t) return; addChat('You', t, true); wsSend({ type: 'chat', body: t }); i.value = ''; };
   const page = wrap(head, grid);
   setTimeout(() => startCall(a), 0);
+  S.lastActive = Date.now();
   try { const { messages } = await api('/appointments/' + aid + '/callmessages'); setTimeout(() => messages.forEach(m => addChat(m.fromName, m.body, m.fromId === S.user.id)), 0); } catch {}
   return page;
 }

@@ -2,27 +2,39 @@
  * Demo practice data, created on first run (and whenever data/db.json is deleted).
  * All people and records are fictional. Times are relative to "now" so the
  * schedule always looks current.
+ *
+ * Two independent practices (Dr. Shah, Dr. Mitchell), each with its own front desk.
+ * Marcus is referred from Dr. Shah to Dr. Mitchell, so both can see his chart.
+ * Two pharmacists share one prescription network.
  */
+const DEMO_PASSWORD = 'Telecare#2026';
 const bcrypt = require('bcryptjs');
 const { buildResults, EM_CODES, ICD10, COVERAGE_PCT } = require('./reference');
 
 module.exports = function seed(id) {
-  const pw = bcrypt.hashSync('demo1234', 10);
+  const pw = bcrypt.hashSync(DEMO_PASSWORD, 12);
   const now = Date.now(), D = 864e5, H = 36e5, HALF = 18e5;
   let base = Math.ceil(now / HALF) * HALF;
   { const eod = new Date(now); eod.setHours(24, 0, 0, 0); if (base + 5 * HALF > eod.getTime()) base = eod.getTime() - 5 * HALF; } // keep today's demo schedule on today
-  const db = { version: 3, users: [], appointments: [], prescriptions: [], callmsgs: [], threads: [], labs: [], refills: [], invoices: [], audit: [] };
+  const db = { version: 4, users: [], practices: [], referrals: [], sessions: [], appointments: [], prescriptions: [], callmsgs: [], threads: [], labs: [], refills: [], invoices: [], audit: [] };
   const cid = () => id('c');
   const icd = c => ({ code: c, name: (ICD10.find(x => x.code === c) || {}).name || c });
 
-  const doc = { id: id('u'), role: 'clinician', email: 'dr.shah@telecare.gd', name: 'Dr. Kunal Shah', credentials: 'MD', specialty: 'Family Medicine', passHash: pw, createdAt: now - 400 * D };
-  db.users.push(doc);
-  const doc2 = { id: id('u'), role: 'clinician', email: 'dr.mitchell@telecare.gd', name: 'Dr. Anya Mitchell', credentials: 'MD', specialty: 'Internal Medicine', passHash: pw, createdAt: now - 200 * D };
-  const admin = { id: id('u'), role: 'admin', email: 'admin@telecare.gd', name: 'Nadia Joseph', title: 'Practice Administrator', passHash: pw, createdAt: now - 380 * D };
-  db.users.push(doc2, admin);
+  const pr1 = { id: id('pr'), name: 'Shah Family Medicine', createdAt: now - 400 * D };
+  const pr2 = { id: id('pr'), name: 'Mitchell Internal Medicine', createdAt: now - 200 * D };
+  const doc = { id: id('u'), role: 'clinician', email: 'dr.shah@telecare.gd', name: 'Dr. Kunal Shah', credentials: 'MD', specialty: 'Family Medicine', practiceId: pr1.id, passHash: pw, createdAt: now - 400 * D };
+  const doc2 = { id: id('u'), role: 'clinician', email: 'dr.mitchell@telecare.gd', name: 'Dr. Anya Mitchell', credentials: 'MD', specialty: 'Internal Medicine', practiceId: pr2.id, passHash: pw, createdAt: now - 200 * D };
+  pr1.ownerId = doc.id; pr2.ownerId = doc2.id;
+  db.practices.push(pr1, pr2);
+  // front-desk staff are created by (and belong to) one doctor's practice
+  const admin = { id: id('u'), role: 'admin', email: 'admin@telecare.gd', name: 'Nadia Joseph', title: 'Practice Administrator', practiceId: pr1.id, createdBy: doc.id, passHash: pw, createdAt: now - 380 * D };
+  const admin2 = { id: id('u'), role: 'admin', email: 'admin.mitchell@telecare.gd', name: 'Trevor Charles', title: 'Front Desk Coordinator', practiceId: pr2.id, createdBy: doc2.id, passHash: pw, createdAt: now - 190 * D };
+  const ph1 = { id: id('u'), role: 'pharmacist', email: 'pharmacy@telecare.gd', name: 'Kezia Paul', credentials: 'RPh', pharmacy: "St. George's Town Pharmacy", passHash: pw, createdAt: now - 300 * D };
+  const ph2 = { id: id('u'), role: 'pharmacist', email: 'pharmacy2@telecare.gd', name: 'Andre Lewis', credentials: 'RPh', pharmacy: 'Grand Anse Pharmacy', passHash: pw, createdAt: now - 250 * D };
+  db.users.push(doc, doc2, admin, admin2, ph1, ph2);
 
   const vit = (d, sys, dia, hr, weight, glucose, source) => ({ id: cid(), at: now - d * D, sys, dia, hr, weight, glucose: glucose == null ? null : glucose, spo2: 98, source: source || 'clinic' });
-  const P = o => { const u = { id: id('u'), role: 'patient', passHash: pw, createdAt: now - 300 * D, address: "St. George's, Grenada", immunizations: [], vitals: [], conditions: [], allergies: [], meds: [], ...o }; db.users.push(u); return u; };
+  const P = o => { const u = { id: id('u'), role: 'patient', passHash: pw, createdAt: now - 300 * D, address: "St. George's, Grenada", immunizations: [], vitals: [], conditions: [], allergies: [], meds: [], primaryClinicianId: doc.id, ...o }; db.users.push(u); return u; };
 
   const marcus = P({
     email: 'marcus@demo.gd', name: 'Marcus Baptiste', dob: '1972-06-09', sex: 'Male', phone: '(473) 420-7781', insurer: 'Sagicor', mrn: 'TG-10482', address: 'Grand Anse, St. George',
@@ -49,7 +61,7 @@ module.exports = function seed(id) {
     vitals: [vit(200, 124, 80, 72, 64.5), vit(20, 122, 78, 70, 64.0)]
   });
   const denzil = P({
-    email: 'denzil@demo.gd', name: 'Denzil Francis', dob: '1988-01-23', sex: 'Male', phone: '(473) 419-2204', insurer: 'Self-pay', mrn: 'TG-10560', address: 'Gouyave, St. John',
+    email: 'denzil@demo.gd', name: 'Denzil Francis', dob: '1988-01-23', sex: 'Male', phone: '(473) 419-2204', insurer: 'Self-pay', mrn: 'TG-10560', address: 'Gouyave, St. John', primaryClinicianId: doc2.id,
     vitals: [vit(10, 126, 80, 88, 81.0)]
   });
 
@@ -65,15 +77,16 @@ module.exports = function seed(id) {
     intake: { 'Is the area spreading quickly or do you have a fever?': 'No', 'Have you been able to take a photo to share?': 'Yes' },
     summary: '47-year-old woman with atopic dermatitis. Dry, itchy rash on both forearms for five days. No fever, not spreading.' });
 
-  appt({ patientId: denzil.id, clinicianId: doc2.id, start: base + HALF, status: 'scheduled', reason: 'Lower back pain after lifting', category: 'Pain', bookedBy: admin.id, bookedByRole: 'admin', adminNote: 'Called the front desk; prefers afternoon slots.' });
+  appt({ patientId: denzil.id, clinicianId: doc2.id, start: base + HALF, status: 'scheduled', reason: 'Lower back pain after lifting', category: 'Pain', bookedBy: admin2.id, bookedByRole: 'admin', adminNote: 'Called the front desk; prefers afternoon slots.' });
 
   // invoices helper
   let invN = 1040;
   const invoice = (a, p, code, claimStatus, patientPaidFull) => {
+    const practiceId = (db.users.find(u => u.id === a.clinicianId) || doc).practiceId;
     const fee = EM_CODES[code].fee, self = /self/i.test(p.insurer), pct = self ? 0 : COVERAGE_PCT;
     const ins = +(fee * pct / 100).toFixed(2), pat = +(fee - ins).toFixed(2);
     const inv = {
-      id: id('inv'), number: 'INV-' + (++invN), patientId: p.id, appointmentId: a.id, createdAt: a.completedAt,
+      id: id('inv'), number: 'INV-' + (++invN), practiceId, patientId: p.id, appointmentId: a.id, createdAt: a.completedAt,
       lines: [{ code: code + '-95', desc: EM_CODES[code].desc, amount: fee }], total: fee, payer: self ? 'Self-pay' : p.insurer,
       coveragePct: pct, insurerPortion: ins, patientPortion: pat, patientPaid: patientPaidFull ? pat : 0, status: patientPaidFull ? 'paid' : 'open',
       claim: self ? { status: 'n/a' } : { status: claimStatus, submittedAt: a.completedAt, paidAt: claimStatus === 'paid' ? a.completedAt + 6 * D : null, paidAmount: claimStatus === 'paid' ? ins : 0 }
@@ -94,17 +107,35 @@ module.exports = function seed(id) {
   jPast.avs = { date: jPast.completedAt, clinician: doc.name, diagnoses: [icd('I10')], instructions: jPast.instructions, medications: ['Amlodipine 5 mg, once daily'], followUp: '4 weeks' };
   invoice(jPast, jamila, '99213', 'submitted', true);
 
-  const dPast = appt({ patientId: denzil.id, start: now - 10 * D, completedAt: now - 10 * D + 15 * 6e4, status: 'done', reason: 'Sore throat and cough, 3 days', category: 'Chest / breathing', emCode: '99213', dx: ['J06.9'],
+  const dPast = appt({ patientId: denzil.id, clinicianId: doc2.id, start: now - 10 * D, completedAt: now - 10 * D + 15 * 6e4, status: 'done', reason: 'Sore throat and cough, 3 days', category: 'Chest / breathing', emCode: '99213', dx: ['J06.9'],
     note: 'S: Three days of sore throat and dry cough, low-grade fever. No shortness of breath or chest pain.\nO: Well, SpO2 97%, throat mildly red on video.\nA: Viral upper respiratory infection.\nP: Supportive care, fluids, paracetamol as needed. Return if breathing difficulty or fever beyond 3 more days.',
     instructions: 'Rest and drink plenty of fluids. Take paracetamol 1 g up to four times a day if needed. Contact us or go to A&E if you have trouble breathing.', followUp: 'As needed' });
-  dPast.avs = { date: dPast.completedAt, clinician: doc.name, diagnoses: [icd('J06.9')], instructions: dPast.instructions, medications: ['Paracetamol 1 g, up to four times daily as needed'], followUp: 'As needed' };
+  dPast.avs = { date: dPast.completedAt, clinician: doc2.name, diagnoses: [icd('J06.9')], instructions: dPast.instructions, medications: ['Paracetamol 1 g, up to four times daily as needed'], followUp: 'As needed' };
   invoice(dPast, denzil, '99213', 'n/a', true);
 
+  /* e-prescriptions: every order is visible to every pharmacy in the network */
+  const rx = (o) => ({ id: id('rx'), status: 'sent', quantity: '', unavailableAt: [], dispensedBy: null, dispensedPharmacy: null, dispensedAt: null, ...o });
+  const ord = id('ord'), ord2 = id('ord');
   db.prescriptions.push(
-    { id: id('rx'), appointmentId: mPast.id, patientId: marcus.id, prescriberId: doc.id, name: 'Metformin 1000 mg tablets', directions: 'Twice daily with food', pharmacy: 'Grand Anse Pharmacy', source: 'visit', createdAt: mPast.completedAt },
-    { id: id('rx'), appointmentId: dPast.id, patientId: denzil.id, prescriberId: doc.id, name: 'Paracetamol 500 mg tablets', directions: '2 tablets up to four times daily as needed', pharmacy: 'Gouyave Pharmacy', source: 'visit', createdAt: dPast.completedAt },
-    { id: id('rx'), appointmentId: null, patientId: marcus.id, prescriberId: doc.id, name: 'Losartan 50 mg tablets', directions: 'Once daily', pharmacy: 'Grand Anse Pharmacy', source: 'refill', createdAt: now - 20 * D }
+    rx({ orderId: 'ord_' + mPast.id, appointmentId: mPast.id, patientId: marcus.id, prescriberId: doc.id, name: 'Metformin 1000 mg tablets', directions: 'Twice daily with food', quantity: '60 tablets', preferredPharmacy: 'Grand Anse Pharmacy', source: 'visit', createdAt: mPast.completedAt,
+      status: 'dispensed', dispensedBy: ph2.id, dispensedPharmacy: 'Grand Anse Pharmacy', dispensedAt: mPast.completedAt + 3 * H }),
+    rx({ orderId: 'ord_' + dPast.id, appointmentId: dPast.id, patientId: denzil.id, prescriberId: doc2.id, name: 'Paracetamol 500 mg tablets', directions: '2 tablets up to four times daily as needed', quantity: '32 tablets', preferredPharmacy: 'Gouyave Pharmacy', source: 'visit', createdAt: dPast.completedAt,
+      status: 'dispensed', dispensedPharmacy: 'Gouyave Pharmacy', dispensedAt: dPast.completedAt + 2 * H }),
+    rx({ orderId: id('ord'), appointmentId: null, patientId: marcus.id, prescriberId: doc.id, name: 'Losartan 50 mg tablets', directions: 'Once daily', quantity: '90 tablets', preferredPharmacy: 'Grand Anse Pharmacy', source: 'refill', createdAt: now - 20 * D,
+      status: 'dispensed', dispensedBy: ph2.id, dispensedPharmacy: 'Grand Anse Pharmacy', dispensedAt: now - 20 * D + 5 * H }),
+    // partly filled: Grand Anse had one item, St. George's has none of the statin, so it is still open for any pharmacy
+    rx({ orderId: ord, patientId: marcus.id, prescriberId: doc2.id, name: 'Atorvastatin 20 mg tablets', directions: 'One tablet at night', quantity: '30 tablets', preferredPharmacy: "St. George's Town Pharmacy", source: 'referral', createdAt: now - 2 * H,
+      unavailableAt: ["St. George's Town Pharmacy"] }),
+    rx({ orderId: ord, patientId: marcus.id, prescriberId: doc2.id, name: 'Metformin XR 500 mg tablets', directions: 'Two tablets with evening meal', quantity: '60 tablets', preferredPharmacy: "St. George's Town Pharmacy", source: 'referral', createdAt: now - 2 * H,
+      status: 'dispensed', dispensedBy: ph2.id, dispensedPharmacy: 'Grand Anse Pharmacy', dispensedAt: now - 70 * 6e4 }),
+    // new, nothing filled yet
+    rx({ orderId: ord2, patientId: ruth.id, prescriberId: doc.id, name: 'Hydrocortisone 1% cream, 30 g', directions: 'Apply thinly to the rash twice daily for 7 days', quantity: '1 tube', preferredPharmacy: 'Grenville Pharmacy', source: 'visit', createdAt: now - 3 * H }),
+    rx({ orderId: ord2, patientId: ruth.id, prescriberId: doc.id, name: 'Cetirizine 10 mg tablets', directions: 'One tablet daily as needed for itch', quantity: '30 tablets', preferredPharmacy: 'Grenville Pharmacy', source: 'visit', createdAt: now - 3 * H })
   );
+  marcus.meds.push({ id: cid(), name: 'Atorvastatin', dose: '20 mg', freq: 'At night', status: 'active' });
+
+  // Marcus referred from Dr. Shah to Dr. Mitchell: both are on his care team
+  db.referrals.push({ id: id('ref'), type: 'referral', patientId: marcus.id, clinicianId: doc2.id, fromId: doc.id, reason: 'Internal medicine review of diabetes control and cholesterol', active: true, createdAt: now - 6 * D, expiresAt: null });
 
   db.labs.push(
     { id: id('lab'), patientId: marcus.id, appointmentId: mPast.id, orderedBy: doc.id, test: 'HBA1C', name: 'Hemoglobin A1c', status: 'released', orderedAt: now - 45 * D, resultedAt: now - 42 * D, releasedAt: now - 41 * D,
@@ -133,9 +164,13 @@ module.exports = function seed(id) {
   );
 
   db.audit.push(
-    { id: id('ev'), at: now - 20 * D, uid: doc.id, action: 'Approved refill', detail: 'Losartan 50 mg for Marcus Baptiste' },
-    { id: id('ev'), at: now - 10 * D, uid: doc.id, action: 'Signed visit', detail: 'Denzil Francis, 99213' },
-    { id: id('ev'), at: now - 1 * D, uid: doc.id, action: 'Replied to message', detail: 'Jamila Charles' }
+    { id: id('ev'), at: now - 20 * D, uid: doc.id, action: 'Approved refill', detail: 'Losartan 50 mg for Marcus Baptiste', patientId: marcus.id, practiceId: pr1.id },
+    { id: id('ev'), at: now - 10 * D, uid: doc2.id, action: 'Signed visit', detail: 'Denzil Francis, 99213', patientId: denzil.id, practiceId: pr2.id },
+    { id: id('ev'), at: now - 6 * D, uid: doc.id, action: 'Referred patient', detail: 'Marcus Baptiste to Dr. Anya Mitchell', patientId: marcus.id, practiceId: pr1.id },
+    { id: id('ev'), at: now - 5 * D, uid: doc2.id, action: 'Opened chart', detail: 'Marcus Baptiste (referral)', patientId: marcus.id, practiceId: pr2.id },
+    { id: id('ev'), at: now - 70 * 6e4, uid: ph2.id, action: 'Dispensed', detail: 'Metformin XR 500 mg tablets for Marcus Baptiste', patientId: marcus.id, pharmacy: 'Grand Anse Pharmacy' },
+    { id: id('ev'), at: now - 1 * D, uid: doc.id, action: 'Replied to message', detail: 'Jamila Charles', patientId: jamila.id, practiceId: pr1.id }
   );
   return db;
 };
+module.exports.DEMO_PASSWORD = DEMO_PASSWORD;
