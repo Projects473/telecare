@@ -18,10 +18,17 @@ and risk management), not of code alone. In Grenada, the Data Protection Act, 20
 | **Doctor** | Patients on their **care team** only: their own patients plus patients **referred** to them (or opened with logged **emergency access**, 24 h) | Other doctors' patients, other practices' staff, billing of other practices |
 | **Front desk** | Demographics, scheduling and billing for patients of **their own practice** | Clinical notes, diagnoses, results, messages, prescriptions, video rooms, other practices |
 | **Pharmacist** | Every e-prescription in the network, with only what dispensing needs: patient name, DOB, sex, MRN, phone, allergies, prescriber | Charts, notes, diagnoses, results, messages, bills |
+| **Doctor with a read-only file share** | That one patient's file (history, visits, results, prescriptions, documents) until the share expires (7 to 90 days) | Editing, prescribing, messaging the patient |
+| **Platform owner** | Provider applications and their certificates, platform totals, email log, activity log | Any patient record, document or photo |
+| **Doctor or pharmacy waiting for verification** | Their own application and uploaded certificates | Everything else |
 
 * Each doctor runs a **practice**. Front-desk accounts are created **only by that practice's doctor**, belong to that practice, and are invisible to every other practice. Front-desk accounts cannot be self-registered.
 * A patient's **care team** is their primary doctor plus active referrals. Referrals can be ended by the referring doctor, the referred doctor or the primary doctor, and access stops immediately.
 * **All prescriptions go to the whole pharmacy network.** When one pharmacy dispenses an item it is checked off for every pharmacy, and a second dispense is refused. Pharmacies can flag "out of stock here" so others know to fill it.
+* **Doctors and pharmacies are verified before access.** They upload a medical practice certificate or proof of pharmacy registration; the owner checks it with the council and must confirm that check before approving. Until then every other endpoint returns "waiting for verification". Revoking a doctor or pharmacy signs out them and all their staff immediately.
+* **Staff are invited, not self-registered.** A doctor invites their front desk; a pharmacy manager invites their pharmacists. Invitations and password resets are single-use links (stored only as SHA-256 hashes) that expire after 7 days and 1 hour respectively. Only the organisation's owner can revoke or restore staff.
+* **Uploaded documents and photos** are checked by their file signature (PDF, JPG, PNG, WEBP, HEIC only), size-limited, encrypted with the same AES-256-GCM key, and served only to people allowed to see them. Front desk sees only insurance cards and ID. Every view by someone other than the owner is audited and shown in the patient's access history.
+* **Email is minimum necessary**: notifications say what happened and ask the person to sign in. No diagnoses, results, medicines or message text are ever emailed, and sign-in links are removed from the owner's email log.
 * Every endpoint enforces these rules on the server. Hiding a button is never the control.
 
 ## Technical safeguards (164.312)
@@ -34,7 +41,7 @@ and risk management), not of code alone. In Grenada, the Data Protection Act, 20
 | **(a)(2)(iv) Encryption and decryption** | With `DATA_ENCRYPTION_KEY` set, the whole data store is sealed with **AES-256-GCM** before it is written to disk or the database. The server refuses to start with the wrong key rather than overwrite data. Local data files are written with owner-only permissions. |
 | **(b) Audit controls** | Append-only log of sign-ins, failed sign-ins, lockouts, chart and record access, every clinical, scheduling, billing and dispensing action, referrals, emergency access, and **denied access attempts**. Each practice sees its own trail, each pharmacy its own, each patient who accessed their record. |
 | **(c)(1) Integrity** | GCM authenticates the stored data (any tampering fails decryption). The audit log is a **SHA-256 hash chain**: editing or deleting any entry is detected and shown on the Activity page. Signed visit notes are locked. |
-| **(d) Person or entity authentication** | Passwords: at least 12 characters with a letter and a number, common and personal passwords blocked, hashed with **bcrypt (cost 12)**. **Account lockout** after 5 failures (15 min) plus per-network rate limits. Optional or required **two-step verification (TOTP)** with replay protection. Temporary passwords must be changed at first sign-in. Doctors and pharmacies need a licence-verification code to register. |
+| **(d) Person or entity authentication** | Passwords: at least 12 characters with a letter and a number, common and personal passwords blocked, hashed with **bcrypt (cost 12)**. **Account lockout** after 5 failures (15 min) plus per-network rate limits. Optional or required **two-step verification (TOTP)** with replay protection. Staff and invited patients set their own password through a one-time link. Doctors and pharmacies are approved by the owner after certificate checks. Password changes, resets, lockouts and two-step changes are emailed to the account holder. |
 | **(e) Transmission security** | HTTPS enforced in production (HTTP redirects), **HSTS**, secure, HttpOnly, SameSite=Strict cookies, secure WebSockets (wss), origin checks on every change and on WebSocket connections. Video is peer-to-peer WebRTC (DTLS-SRTP encrypted). |
 
 ### Additional hardening
@@ -52,7 +59,10 @@ and risk management), not of code alone. In Grenada, the Data Protection Act, 20
 | `DATA_ENCRYPTION_KEY` | Turns on encryption at rest. Long random value. **If you lose it, the data cannot be recovered.** Store it in a password manager. |
 | `JWT_SECRET` | Signs short-lived sign-in challenges. Required in production. |
 | `REQUIRE_MFA` | `off` (default), `staff` (doctors, front desk, pharmacists must use two-step), or `all`. Use `staff` or `all` for any pilot. |
-| `STAFF_CODE`, `PHARMACY_CODE` | Codes given to doctors and pharmacies after licence checks, needed to register. |
+| `DATABASE_URL` | PostgreSQL storage. Required to keep data on hosts with temporary disks. |
+| `OWNER_EMAIL`, `OWNER_NAME` | Creates the real owner account with a one-time set-password link. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Email delivery (TLS 1.2+ enforced). Use a provider that signs a BAA for live use. |
+| `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` | Video relay for mobile networks. |
 | `SESSION_IDLE_MINUTES` | Automatic logoff period (default 15). |
 | `NODE_ENV=production` | Enforces HTTPS redirects and required secrets. |
 
@@ -68,7 +78,8 @@ and risk management), not of code alone. In Grenada, the Data Protection Act, 20
 5. **Backups and disaster recovery** tested regularly (for example Neon point-in-time restore).
 6. **Retention**: export the audit log regularly. HIPAA documentation must be kept for 6 years; the in-app log keeps the most recent 50,000 events.
 7. **Independent penetration test** and code review before go-live.
-8. **Licensing integration**: replace the verification codes with real checks against the Grenada Medical and Dental Council and pharmacy registers.
+8. **Licensing**: write down the verification procedure (who checks, how, how often licences are re-checked) and, when available, connect to the Grenada Medical and Dental Council and pharmacy registers directly.
+11. **Demo accounts**: on any deployment that will hold real data, change or disable every demo account (or remove the demo seed from `seed.js`), and create the real owner with `OWNER_EMAIL`.
 9. **Grenada Data Protection Act, 2023**: confirm registration, lawful basis, cross-border transfer rules (the hosting is outside Grenada) and data-subject rights with legal counsel.
 10. **Production database design**: move from the single encrypted document to per-record tables with row-level security once volumes grow.
 

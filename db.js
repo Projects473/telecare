@@ -24,8 +24,10 @@ const crypto = require('crypto');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const DATABASE_URL = process.env.DATABASE_URL || '';
-const COLS = ['users', 'practices', 'referrals', 'sessions', 'appointments', 'prescriptions', 'callmsgs', 'threads', 'labs', 'refills', 'invoices', 'audit'];
-const SCHEMA = 4;
+const COLS = ['users', 'practices', 'pharmacies', 'referrals', 'sessions', 'tokens', 'appointments', 'prescriptions', 'callmsgs', 'threads', 'labs', 'refills', 'invoices',
+  'documents', 'notifications', 'outbox', 'audit'];
+const SCHEMA = 5;
+const FILES_DIR = path.join(DATA_DIR, 'files');
 const AUDIT_MAX = 50000;
 const RAW_KEY = process.env.DATA_ENCRYPTION_KEY || '';
 const KEY = RAW_KEY ? crypto.scryptSync(RAW_KEY, 'telecare-grenada/at-rest/v1', 32) : null;
@@ -73,6 +75,7 @@ const fresh = () => require('./seed')(id);
 function migrate(d) {
   COLS.forEach(c => { if (!Array.isArray(d[c])) d[c] = []; });
   if ((d.version || 0) < 4) upgradeTo4(d);
+  if ((d.version || 0) < 5) upgradeTo5(d);
   chainAudit(d.audit);
   d.version = SCHEMA;
   return d;
@@ -97,6 +100,57 @@ function upgradeTo4(d) {
   });
   d.invoices.forEach(i => { if (!i.practiceId) { const a = d.appointments.find(x => x.id === i.appointmentId); const c = a && d.users.find(u => u.id === a.clinicianId); i.practiceId = c ? c.practiceId : firstPractice; } });
   if (!d.users.some(u => u.role === 'pharmacist')) fresh().users.filter(u => u.role === 'pharmacist' && !d.users.some(x => x.email === u.email)).forEach(u => d.users.push(u));
+}
+
+/* v4 -> v5: verified providers, pharmacy businesses, platform owner. Existing accounts stay active. */
+function upgradeTo5(d) {
+  const now = Date.now();
+  d.practices.forEach(p => { if (!p.status) { p.status = 'approved'; p.approvedAt = now; } });
+  d.users.forEach(u => { if (!u.status) u.status = 'active'; if (u.emailNotifications === undefined) u.emailNotifications = true; });
+  // one pharmacy business per pharmacy name; the earliest pharmacist there becomes its manager
+  d.users.filter(u => u.role === 'pharmacist' && !u.pharmacyId).sort((a, b) => a.createdAt - b.createdAt).forEach(u => {
+    let ph = d.pharmacies.find(x => x.name === u.pharmacy);
+    if (!ph) { ph = { id: id('ph'), name: u.pharmacy || 'Pharmacy', address: '', regNumber: '', ownerId: u.id, status: 'approved', createdAt: u.createdAt || now, approvedAt: now }; d.pharmacies.push(ph); }
+    u.pharmacyId = ph.id; u.pharmacy = ph.name;
+  });
+  if (!d.users.some(u => u.role === 'owner')) {
+    const seedOwner = fresh().users.find(u => u.role === 'owner');
+    if (seedOwner && !d.users.some(x => x.email === seedOwner.email)) d.users.push(seedOwner);
+  }
+}
+
+/* ---------------- encrypted file store (documents, profile photos) ----------------
+   Files are kept OUT of the main record store so saves stay fast. Each file is sealed
+   with AES-256-GCM using the same key, in Postgres (table telecare_files) or data/files/. */
+function sealBuf(buf) {
+  if (!KEY) return Buffer.concat([Buffer.from('P0'), buf]);
+  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', KEY, iv);
+  const ct = Buffer.concat([c.update(buf), c.final()]);
+  return Buffer.concat([Buffer.from('E1'), iv, c.getAuthTag(), ct]);
+}
+function unsealBuf(b) {
+  const tag = b.subarray(0, 2).toString();
+  if (tag === 'P0') return b.subarray(2);
+  if (tag !== 'E1') throw new Error('Unknown file format');
+  if (!KEY) throw new Error('This file is encrypted. DATA_ENCRYPTION_KEY is missing.');
+  const d = crypto.createDecipheriv('aes-256-gcm', KEY, b.subarray(2, 14)); d.setAuthTag(b.subarray(14, 30));
+  return Buffer.concat([d.update(b.subarray(30)), d.final()]);
+}
+const safeId = i => { if (!/^[a-z]+_[a-f0-9]{12}$/.test(i)) throw new Error('bad file id'); return i; };
+async function putBlob(fid, buf) {
+  const data = sealBuf(buf);
+  if (mode === 'postgres') await pool.query('INSERT INTO telecare_files (id, data) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data', [safeId(fid), data]);
+  else { fs.mkdirSync(FILES_DIR, { recursive: true }); fs.writeFileSync(path.join(FILES_DIR, safeId(fid)), data, { mode: 0o600 }); }
+}
+async function getBlob(fid) {
+  let data = null;
+  if (mode === 'postgres') { const r = await pool.query('SELECT data FROM telecare_files WHERE id = $1', [safeId(fid)]); data = r.rows[0] ? r.rows[0].data : null; }
+  else { const f = path.join(FILES_DIR, safeId(fid)); if (fs.existsSync(f)) data = fs.readFileSync(f); }
+  return data ? unsealBuf(data) : null;
+}
+async function delBlob(fid) {
+  if (mode === 'postgres') await pool.query('DELETE FROM telecare_files WHERE id = $1', [safeId(fid)]);
+  else { const f = path.join(FILES_DIR, safeId(fid)); if (fs.existsSync(f)) fs.unlinkSync(f); }
 }
 
 /* ---------------- file mode ---------------- */
@@ -130,6 +184,7 @@ async function loadPg() {
   pool = makePool();
   await pool.query(`CREATE TABLE IF NOT EXISTS telecare_state (
     id INT PRIMARY KEY, version INT NOT NULL, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS telecare_files (id TEXT PRIMARY KEY, data BYTEA NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
   const r = await pool.query('SELECT version, data FROM telecare_state WHERE id = 1');
   if (r.rows.length) {
     if (r.rows[0].version !== SCHEMA) console.log('Upgrading database to schema v' + SCHEMA + ' (registered users kept).');
@@ -163,12 +218,14 @@ const ready = (async () => {
   if (process.env.RESET_DEMO === 'true') { console.log('RESET_DEMO=true: starting from demo data.'); db = migrate(fresh()); }
   else db = mode === 'postgres' ? await loadPg() : loadFile();
   if (mode === 'postgres' && !pool) pool = makePool();
+  // demo files bundled with fresh seed data (sample certificates)
+  if (db._blobs) { for (const b of db._blobs) await putBlob(b.id, b.data); delete db._blobs; }
   await persist();
   console.log('  Storage: ' + (mode === 'postgres' ? 'PostgreSQL (DATABASE_URL)' : DB_FILE) + (KEY ? ', encrypted at rest (AES-256-GCM)' : ', NOT encrypted (set DATA_ENCRYPTION_KEY)'));
 })();
 
 const api = {
-  id, save, flush, ready, mode, encrypted: !!KEY,
+  id, save, flush, ready, mode, encrypted: !!KEY, putBlob, getBlob, delBlob,
   verifyAudit: () => verifyAudit(db.audit),
   all: c => db[c],
   get: (c, i) => db[c].find(x => x.id === i),
@@ -177,7 +234,7 @@ const api = {
   insert: (c, o) => { db[c].push(o); save(); return o; },
   update: (c, i, patch) => { const o = api.get(c, i); if (o) Object.assign(o, patch); save(); return o; },
   remove: (c, i) => { db[c] = db[c].filter(x => x.id !== i); save(); },
-  userByEmail: e => db.users.find(u => u.email.toLowerCase() === String(e || '').trim().toLowerCase()),
+  userByEmail: e => { const k = String(e || '').trim().toLowerCase(); return k ? db.users.find(u => (u.email || '').toLowerCase() === k) : undefined; },
   /* Append-only, hash-chained audit entry. meta: { patientId, practiceId, pharmacy, flag } */
   log: (uid, action, detail, meta = {}) => {
     const prev = db.audit.length ? db.audit[db.audit.length - 1].hash : '';

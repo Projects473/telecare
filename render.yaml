@@ -8,17 +8,33 @@ services:
     buildCommand: npm install
     startCommand: npm start
     envVars:
+      - key: NODE_ENV
+        value: production     # forces HTTPS and required secrets
       - key: JWT_SECRET
         generateValue: true   # Render generates a strong secret for you
       - key: DATA_ENCRYPTION_KEY
         generateValue: true   # AES-256-GCM encryption at rest. COPY IT SOMEWHERE SAFE: lost key = unreadable data
-      - key: STAFF_CODE
-        generateValue: true   # give to doctors after licence checks (view it in Render > Environment)
-      - key: PHARMACY_CODE
-        generateValue: true   # give to pharmacies after licence checks
-      - key: NODE_ENV
-        value: production     # forces HTTPS and required secrets
+      - key: DATABASE_URL
+        sync: false           # PostgreSQL connection string (Neon etc.). Without it, accounts are lost on restart
+      - key: OWNER_EMAIL
+        sync: false           # the platform owner's email; a one-time set-password link is sent or logged
+      - key: OWNER_NAME
+        sync: false
+      - key: SMTP_HOST
+        sync: false           # email delivery, e.g. smtp.gmail.com, smtp.office365.com, smtp-relay.brevo.com
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: MAIL_FROM
+        sync: false           # e.g. Telecare Grenada <no-reply@yourdomain.gd>
+      - key: TURN_URL
+        sync: false           # optional video relay for mobile networks
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
+        sync: false
       - key: REQUIRE_MFA
         value: "off"          # set to "staff" (or "all") for any pilot with real users
-      - key: DATABASE_URL
-        sync: false   # paste your Neon / Postgres connection string when Render asks

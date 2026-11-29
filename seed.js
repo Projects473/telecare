@@ -8,6 +8,20 @@
  * Two pharmacists share one prescription network.
  */
 const DEMO_PASSWORD = 'Telecare#2026';
+
+/* A tiny, valid one-page PDF used as a sample uploaded certificate in the demo. */
+function samplePdf(lines) {
+  const esc = t => String(t).replace(/[\\()]/g, m => '\\' + m);
+  const body = 'BT /F1 20 Tf 60 760 Td (' + esc(lines[0]) + ') Tj ET\n' + lines.slice(1).map((l, i) => 'BT /F1 12 Tf 60 ' + (720 - i * 22) + ' Td (' + esc(l) + ') Tj ET').join('\n');
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    '<< /Length ' + Buffer.byteLength(body) + ' >>\nstream\n' + body + '\nendstream', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  let out = '%PDF-1.4\n'; const offs = [];
+  objs.forEach((o, i) => { offs.push(Buffer.byteLength(out)); out += (i + 1) + ' 0 obj\n' + o + '\nendobj\n'; });
+  const x = Buffer.byteLength(out);
+  out += 'xref\n0 ' + (objs.length + 1) + '\n0000000000 65535 f \n' + offs.map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('') + 'trailer\n<< /Size ' + (objs.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + x + '\n%%EOF\n';
+  return Buffer.from(out);
+}
 const bcrypt = require('bcryptjs');
 const { buildResults, EM_CODES, ICD10, COVERAGE_PCT } = require('./reference');
 
@@ -16,22 +30,47 @@ module.exports = function seed(id) {
   const now = Date.now(), D = 864e5, H = 36e5, HALF = 18e5;
   let base = Math.ceil(now / HALF) * HALF;
   { const eod = new Date(now); eod.setHours(24, 0, 0, 0); if (base + 5 * HALF > eod.getTime()) base = eod.getTime() - 5 * HALF; } // keep today's demo schedule on today
-  const db = { version: 4, users: [], practices: [], referrals: [], sessions: [], appointments: [], prescriptions: [], callmsgs: [], threads: [], labs: [], refills: [], invoices: [], audit: [] };
+  const db = { version: 5, users: [], practices: [], pharmacies: [], referrals: [], sessions: [], tokens: [], documents: [], notifications: [], outbox: [], _blobs: [], appointments: [], prescriptions: [], callmsgs: [], threads: [], labs: [], refills: [], invoices: [], audit: [] };
   const cid = () => id('c');
   const icd = c => ({ code: c, name: (ICD10.find(x => x.code === c) || {}).name || c });
 
-  const pr1 = { id: id('pr'), name: 'Shah Family Medicine', createdAt: now - 400 * D };
-  const pr2 = { id: id('pr'), name: 'Mitchell Internal Medicine', createdAt: now - 200 * D };
-  const doc = { id: id('u'), role: 'clinician', email: 'dr.shah@telecare.gd', name: 'Dr. Kunal Shah', credentials: 'MD', specialty: 'Family Medicine', practiceId: pr1.id, passHash: pw, createdAt: now - 400 * D };
-  const doc2 = { id: id('u'), role: 'clinician', email: 'dr.mitchell@telecare.gd', name: 'Dr. Anya Mitchell', credentials: 'MD', specialty: 'Internal Medicine', practiceId: pr2.id, passHash: pw, createdAt: now - 200 * D };
+  // platform owner: grants and revokes doctors and pharmacies
+  const owner = { id: id('u'), role: 'owner', email: 'owner@telecare.gd', name: 'Greg Hosten', title: 'Platform Owner', status: 'active', passHash: pw, createdAt: now - 420 * D };
+  db.users.push(owner);
+  const pr1 = { id: id('pr'), name: 'Shah Family Medicine', status: 'approved', approvedAt: now - 399 * D, createdAt: now - 400 * D };
+  const pr2 = { id: id('pr'), name: 'Mitchell Internal Medicine', status: 'approved', approvedAt: now - 199 * D, createdAt: now - 200 * D };
+  const doc = { id: id('u'), role: 'clinician', email: 'dr.shah@telecare.gd', name: 'Dr. Kunal Shah', credentials: 'MD', specialty: 'Family Medicine', licenceNumber: 'GMDC-2014-118', practiceId: pr1.id, passHash: pw, createdAt: now - 400 * D };
+  const doc2 = { id: id('u'), role: 'clinician', email: 'dr.mitchell@telecare.gd', name: 'Dr. Anya Mitchell', credentials: 'MD', specialty: 'Internal Medicine', licenceNumber: 'GMDC-2019-342', practiceId: pr2.id, passHash: pw, createdAt: now - 200 * D };
   pr1.ownerId = doc.id; pr2.ownerId = doc2.id;
   db.practices.push(pr1, pr2);
   // front-desk staff are created by (and belong to) one doctor's practice
   const admin = { id: id('u'), role: 'admin', email: 'admin@telecare.gd', name: 'Nadia Joseph', title: 'Practice Administrator', practiceId: pr1.id, createdBy: doc.id, passHash: pw, createdAt: now - 380 * D };
   const admin2 = { id: id('u'), role: 'admin', email: 'admin.mitchell@telecare.gd', name: 'Trevor Charles', title: 'Front Desk Coordinator', practiceId: pr2.id, createdBy: doc2.id, passHash: pw, createdAt: now - 190 * D };
-  const ph1 = { id: id('u'), role: 'pharmacist', email: 'pharmacy@telecare.gd', name: 'Kezia Paul', credentials: 'RPh', pharmacy: "St. George's Town Pharmacy", passHash: pw, createdAt: now - 300 * D };
-  const ph2 = { id: id('u'), role: 'pharmacist', email: 'pharmacy2@telecare.gd', name: 'Andre Lewis', credentials: 'RPh', pharmacy: 'Grand Anse Pharmacy', passHash: pw, createdAt: now - 250 * D };
-  db.users.push(doc, doc2, admin, admin2, ph1, ph2);
+  // pharmacy businesses: the manager account registers the pharmacy and creates its pharmacists
+  const phA = { id: id('ph'), name: "St. George's Town Pharmacy", address: 'Halifax Street, St. George\'s', regNumber: 'PH-0042', status: 'approved', approvedAt: now - 299 * D, createdAt: now - 300 * D };
+  const phB = { id: id('ph'), name: 'Grand Anse Pharmacy', address: 'Grand Anse Main Road', regNumber: 'PH-0057', status: 'approved', approvedAt: now - 249 * D, createdAt: now - 250 * D };
+  const ph1 = { id: id('u'), role: 'pharmacist', email: 'pharmacy@telecare.gd', name: 'Kezia Paul', credentials: 'RPh', title: 'Pharmacy Manager', pharmacyId: phA.id, pharmacy: phA.name, passHash: pw, createdAt: now - 300 * D };
+  const ph2 = { id: id('u'), role: 'pharmacist', email: 'pharmacy2@telecare.gd', name: 'Andre Lewis', credentials: 'RPh', title: 'Pharmacy Manager', pharmacyId: phB.id, pharmacy: phB.name, passHash: pw, createdAt: now - 250 * D };
+  const ph3 = { id: id('u'), role: 'pharmacist', email: 'joel@stgeorgespharmacy.gd', name: 'Joel Antoine', credentials: 'RPh', title: 'Pharmacist', pharmacyId: phA.id, pharmacy: phA.name, createdBy: ph1.id, passHash: pw, createdAt: now - 120 * D };
+  phA.ownerId = ph1.id; phB.ownerId = ph2.id;
+  db.pharmacies.push(phA, phB);
+  db.users.push(doc, doc2, admin, admin2, ph1, ph2, ph3);
+
+  // applications waiting for the owner's review, each with an uploaded document
+  const pr3 = { id: id('pr'), name: 'Noel Family Clinic', status: 'pending', createdAt: now - 1 * D };
+  const docP = { id: id('u'), role: 'clinician', email: 'dr.noel@demo.gd', name: 'Dr. Lisa Noel', credentials: 'MBBS', specialty: 'Family Medicine', licenceNumber: 'GMDC-2026-077', practiceId: pr3.id, status: 'pending', passHash: pw, createdAt: now - 1 * D };
+  pr3.ownerId = docP.id; db.practices.push(pr3);
+  const phC = { id: id('ph'), name: 'Carriacou Community Pharmacy', address: 'Main Street, Hillsborough, Carriacou', regNumber: 'PH-0101', status: 'pending', createdAt: now - 5 * 36e5 };
+  const phP = { id: id('u'), role: 'pharmacist', email: 'carriacou.pharmacy@demo.gd', name: 'Marlon Fleary', credentials: 'RPh', title: 'Pharmacy Manager', pharmacyId: phC.id, pharmacy: phC.name, status: 'pending', passHash: pw, createdAt: now - 5 * 36e5 };
+  phC.ownerId = phP.id; db.pharmacies.push(phC);
+  db.users.push(docP, phP);
+  const addDoc = (u, category, filename, lines, at) => {
+    const fid = id('doc'); const buf = samplePdf(lines);
+    db._blobs.push({ id: fid, data: buf });
+    db.documents.push({ id: fid, ownerId: u.id, kind: 'verification', category, filename, mime: 'application/pdf', size: buf.length, uploadedAt: at, uploadedBy: u.id });
+  };
+  addDoc(docP, 'Medical practice certificate', 'practice-certificate-lisa-noel.pdf', ['SAMPLE ONLY - DEMO DOCUMENT', 'Certificate of Registration to Practise Medicine', 'Name: Dr. Lisa Noel, MBBS', 'Registration number: GMDC-2026-077', 'This is a fictional document for the Telecare Grenada demo.'], now - 1 * D);
+  addDoc(phP, 'Pharmacy registration certificate', 'pharmacy-registration-carriacou.pdf', ['SAMPLE ONLY - DEMO DOCUMENT', 'Pharmacy Premises Registration', 'Carriacou Community Pharmacy', 'Registration number: PH-0101', 'Pharmacist in charge: Marlon Fleary, RPh', 'This is a fictional document for the Telecare Grenada demo.'], now - 5 * 36e5);
 
   const vit = (d, sys, dia, hr, weight, glucose, source) => ({ id: cid(), at: now - d * D, sys, dia, hr, weight, glucose: glucose == null ? null : glucose, spo2: 98, source: source || 'clinic' });
   const P = o => { const u = { id: id('u'), role: 'patient', passHash: pw, createdAt: now - 300 * D, address: "St. George's, Grenada", immunizations: [], vitals: [], conditions: [], allergies: [], meds: [], primaryClinicianId: doc.id, ...o }; db.users.push(u); return u; };
@@ -171,6 +210,7 @@ module.exports = function seed(id) {
     { id: id('ev'), at: now - 70 * 6e4, uid: ph2.id, action: 'Dispensed', detail: 'Metformin XR 500 mg tablets for Marcus Baptiste', patientId: marcus.id, pharmacy: 'Grand Anse Pharmacy' },
     { id: id('ev'), at: now - 1 * D, uid: doc.id, action: 'Replied to message', detail: 'Jamila Charles', patientId: jamila.id, practiceId: pr1.id }
   );
+  db.users.forEach(u => { if (!u.status) u.status = 'active'; if (u.emailNotifications === undefined) u.emailNotifications = true; });
   return db;
 };
 module.exports.DEMO_PASSWORD = DEMO_PASSWORD;
