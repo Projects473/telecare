@@ -791,6 +791,9 @@ async function callReport() {
     L.push('My camera: ' + (c.mediaError ? c.mediaError : c.local ? c.local.getVideoTracks().map(t => t.readyState + (t.enabled ? '' : ', turned off') + (t.muted ? ', paused by the device' : '')).join(' ') || 'no camera (sound only)' : 'not started'));
     L.push('Sending: ' + (pubs.map(p => p.kind).join(' and ') || 'nothing'));
     L.push('Receiving: ' + (c.remote ? c.remote.getTracks().map(t => t.kind + (t.muted ? ' (no data yet)' : '')).join(' and ') : 'nothing'));
+    const rv = document.getElementById('remoteVid');
+    L.push('Other person on my screen: ' + (rv ? (rv.hidden ? 'hidden' : rv.videoWidth ? rv.videoWidth + 'x' + rv.videoHeight + (rv.paused ? ', PAUSED' : ', playing') : 'no picture yet' + (rv.paused ? ', paused' : '')) : 'n/a'));
+    L.push('This tab visible: ' + (document.visibilityState === 'visible' ? 'yes' : 'NO (browsers pause video in background tabs)'));
     try { L.push('Connection: ' + (r && r.engine && r.engine.pcManager ? (r.engine.pcManager.subscriber && r.engine.pcManager.subscriber.getConnectionState ? r.engine.pcManager.subscriber.getConnectionState() : 'up') : 'n/a')); } catch {}
     L.push('Device: ' + navigator.userAgent);
     return L;

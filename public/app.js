@@ -2048,10 +2048,17 @@ async function startLiveKit(a) {
     if (!call.remote) call.remote = new MediaStream();
     call.remote.getTracks().filter(t => t.kind === track.mediaStreamTrack.kind).forEach(t => call.remote.removeTrack(t));
     call.remote.addTrack(track.mediaStreamTrack);
-    showRemote(true); attachStream('#remoteVid', call.remote, call);
+    showRemote(true);
+    /* LiveKit's own attach() handles Safari and iPhone playback rules; sound plays through its own hidden element */
+    if (track.kind === 'video') { const rv = $('#remoteVid'); if (rv) { rv.muted = true; rv.setAttribute('playsinline', ''); track.attach(rv); rv.play().catch(() => {}); } }
+    else {
+      const el = track.attach(); el.id = 'remoteAud'; el.hidden = true; ($('.stage') || document.body).append(el);
+      el.play().then(hideSoundBtn).catch(() => showSoundBtn(el));
+    }
   };
   room.on(LK.RoomEvent.TrackSubscribed, track => addTrack(track));
-  room.on(LK.RoomEvent.TrackUnsubscribed, track => { if (call.remote && track.mediaStreamTrack) call.remote.removeTrack(track.mediaStreamTrack); });
+  room.on(LK.RoomEvent.TrackUnsubscribed, track => { try { track.detach().forEach(el => { if (el.id === 'remoteAud') el.remove(); }); } catch {} if (call.remote && track.mediaStreamTrack) call.remote.removeTrack(track.mediaStreamTrack); });
+  room.on(LK.RoomEvent.AudioPlaybackStatusChanged, () => { if (!room.canPlaybackAudio) { const el = $('#remoteAud'); if (el) showSoundBtn(el); } });
   room.on(LK.RoomEvent.ParticipantConnected, () => { call.others = others(); });
   room.on(LK.RoomEvent.ParticipantDisconnected, () => { call.others = others(); if (!call.others) { call.remote = null; showRemote(false); } });
   room.on(LK.RoomEvent.Reconnecting, () => { call.state = 'reconnecting'; setCallStatus('Reconnecting…'); });
