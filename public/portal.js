@@ -149,9 +149,9 @@ function renderAuth() {
     form.append(h(`<div class="field"><label for="a_pass">Password</label><input id="a_pass" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" placeholder="${mode === 'login' ? 'Your password' : pwRules}"></div>`));
     if (mode === 'login') { const fp = h(`<button type="button" class="linkbtn" style="margin-top:8px">Forgot password?</button>`); fp.onclick = () => { mode = 'forgot'; draw(); }; form.append(fp); }
     if (mode === 'register' && role === 'patient') {
-      form.append(h(`<div class="field"><label for="a_doc">Your doctor</label><select id="a_doc"><option value="">Choose your doctor</option>${directory.clinicians.map(c => `<option value="${c.id}">${esc(c.name)} · ${esc(c.specialty || '')} · consultation ${money(c.consultFee)}</option>`).join('')}</select></div>`));
+      form.append(h(`<div class="field"><label for="a_doc">Preferred doctor</label><select id="a_doc"><option value="">Choose your preferred doctor</option>${directory.clinicians.map(c => `<option value="${c.id}">${esc(c.name)} · ${esc(c.specialty || '')} · consultation ${money(c.consultFee)}</option>`).join('')}</select></div>`));
       form.append(h(`<div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="a_dob">Date of birth</label><input id="a_dob" type="date"></div><div class="field" style="margin:0"><label for="a_ins">Insurance</label><select id="a_ins">${(directory.insurers || INSURERS).map(i => `<option>${esc(i)}</option>`).join('')}</select></div></div>`));
-      form.append(h(`<p class="small muted" style="margin-top:10px">Only your doctor, and any doctor they refer you to, can see your health record. You can add your insurance card and ID after you sign in.</p>`));
+      form.append(h(`<p class="small muted" style="margin-top:10px">You can book with any Telecare doctor later. Only doctors you choose or are referred to can see your health record. You can add your insurance card and ID after you sign in.</p>`));
     }
     if (mode === 'register' && role === 'clinician') {
       form.append(h(`<div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="a_prac">Practice name</label><input id="a_prac" type="text" placeholder="e.g. Noel Family Clinic"></div><div class="field" style="margin:0"><label for="a_spec">Specialty</label><input id="a_spec" type="text" placeholder="e.g. Family Medicine"></div></div>`));
@@ -350,10 +350,36 @@ async function staffProfilePage() {
   const g = h('<div class="grid g2"></div>'); g.append(photoCard(), emailPrefCard());
   return wrap(pageHead('Account', 'Profile', 'How you appear on Telecare Grenada.'), g, h('<div style="height:16px"></div>'), f);
 }
+function doctorsCard() {
+  const M = S.meta, pref = M.primaryClinicianId;
+  const c = card('Your doctors');
+  const b = h(`<div class="card-body"><div class="field" style="margin-top:0"><label for="pd_pref">Preferred doctor</label><select id="pd_pref">${M.clinicians.map(d => `<option value="${d.id}" ${d.id === pref ? 'selected' : ''}>${esc(d.name)} · ${esc(d.specialty || 'Doctor')}${d.practiceName ? ' · ' + esc(d.practiceName) : ''}</option>`).join('')}</select>
+    <p class="small muted" style="margin-top:6px">Your preferred doctor is chosen first when you book. You can still book with any Telecare doctor.</p></div><div class="list" style="margin-top:8px"></div></div>`);
+  b.querySelector('#pd_pref').onchange = async e => {
+    const d = M.clinicians.find(x => x.id === e.target.value);
+    if (!await confirmDialog('Make ' + d.name + ' your preferred doctor?', d.name + ' will be able to see your health record. Your previous preferred doctor stays on your care team until you remove them below.', 'Change')) { e.target.value = pref; return; }
+    try { await api('/patients/' + S.user.id, { method: 'PATCH', body: { primaryClinicianId: d.id } }); S.meta = await api('/meta'); toast('Preferred doctor updated'); render(); } catch (x) { toast(x.message, true); e.target.value = pref; }
+  };
+  const l = b.querySelector('.list');
+  (M.careTeamIds || []).forEach(id => {
+    const d = M.clinicians.find(x => x.id === id) || { name: 'Doctor', id };
+    const g = (M.careGrants || []).find(x => x.clinicianId === id);
+    const r = h(`<div class="li" style="padding-left:0;padding-right:0"><span class="av"></span><div class="main"><div class="t">${esc(d.name)} ${id === pref ? '<span class="pill accent">Preferred</span>' : g && g.type === 'referral' ? '<span class="pill info">Referred</span>' : ''}</div><div class="sub">${esc(d.specialty || '')}${d.practiceName ? ' · ' + esc(d.practiceName) : ''} · can see your record</div></div></div>`);
+    r.querySelector('.av').replaceWith(avatarEl(d));
+    if (id !== pref && g && g.type === 'patient') r.append(btn('Remove', 'btn-ghost btn-sm', async () => {
+      if (!await confirmDialog('Remove ' + d.name + '?', 'They will no longer be able to open your health record. Past visit notes stay in your file.', 'Remove', 'btn-danger')) return;
+      await api('/referrals/' + g.id + '/end', { method: 'POST' }); S.meta = await api('/meta'); toast('Removed from your care team'); render();
+    }));
+    l.append(r);
+  });
+  c.append(b);
+  return c;
+}
 const oldPatientProfile = PV.profile;
 PV.profile = async () => {
+  S.meta = await api('/meta');
   const node = await oldPatientProfile();
-  const g = h('<div class="grid g2" style="margin-bottom:16px"></div>'); g.append(photoCard(), emailPrefCard());
+  const g = h('<div class="grid g2" style="margin-bottom:16px"></div>'); g.append(doctorsCard(), photoCard(), emailPrefCard());
   node.insertBefore(g, node.children[1] || null);
   const av = node.querySelector('form .avatar.lg'); if (av) av.replaceWith(avatarEl(S.user, 'lg'));
   return node;

@@ -466,7 +466,7 @@ async function composeMessage(opts = {}) {
   let patients = [];
   if (S.user.role === 'clinician' && !opts.patientId) patients = (await api('/patients')).patients;
   const body = h(`<div>
-    ${S.user.role === 'patient' ? `<div class="field"><label for="m_to">To</label><select id="m_to">${S.meta.clinicians.map(c => `<option value="${c.id}">${esc(c.name)} (${esc(c.specialty || 'Clinician')})</option>`).join('')}</select></div>`
+    ${S.user.role === 'patient' ? `<div class="field"><label for="m_to">To</label><select id="m_to">${S.meta.clinicians.filter(c => (S.meta.careTeamIds || []).includes(c.id)).map(c => `<option value="${c.id}" ${c.id === opts.clinicianId ? 'selected' : ''}>${esc(c.name)} (${esc(c.specialty || 'Clinician')})</option>`).join('')}</select><p class="small faint" style="margin-top:6px">You can message doctors you have booked with. To see someone new, book a visit first.</p></div>`
       : opts.patientId ? `<div class="field"><label>To</label><div><b>${esc(opts.patientName || 'Patient')}</b></div></div>`
         : `<div class="field"><label for="m_pt">Patient</label><select id="m_pt">${patients.map(p => `<option value="${p.id}">${esc(p.name)} (${esc(p.mrn || '')})</option>`).join('')}</select></div>`}
     <div class="field"><label for="m_subj">Subject</label><input id="m_subj" type="text" maxlength="140" placeholder="${S.user.role === 'patient' ? 'e.g. Question about my medication' : 'e.g. Your recent results'}" value="${esc(opts.subject || '')}"></div>
@@ -550,12 +550,13 @@ function snapshotCard(p) {
 function careTeamCard() {
   const c = card('Your care team');
   const l = h('<div class="list"></div>'); c.append(l);
-  S.meta.clinicians.forEach(cl => {
-    const r = h(`<div class="li"><span class="avatar">${esc(initials(cl.name))}</span><div class="main"><div class="t">${esc(cl.name)}</div><div class="sub">${esc(cl.specialty || 'Clinician')}${cl.consultFee != null ? ' · consultation ' + money(cl.consultFee) : ''}</div></div></div>`);
+  S.meta.clinicians.filter(cl => (S.meta.careTeamIds || []).includes(cl.id)).forEach(cl => {
+    const r = h(`<div class="li"><span class="avatar">${esc(initials(cl.name))}</span><div class="main"><div class="t">${esc(cl.name)}${cl.id === S.meta.primaryClinicianId ? ' <span class="pill accent">Preferred</span>' : ''}</div><div class="sub">${esc(cl.specialty || 'Clinician')}${cl.consultFee != null ? ' · consultation ' + money(cl.consultFee) : ''}</div></div></div>`);
     r.querySelector('.avatar').replaceWith(avatarEl(cl));
-    r.append(btn('Message', 'btn-ghost btn-sm', () => composeMessage(), 'msg'));
+    r.append(btn('Message', 'btn-ghost btn-sm', () => composeMessage({ clinicianId: cl.id }), 'msg'));
     l.append(r);
   });
+  c.querySelector('.card-head').append(linkAct('Book any doctor', '#/book'));
   return c;
 }
 async function eCheckIn(a) {
@@ -702,7 +703,11 @@ function drawBook(box) {
   if (B.step === 3) {
     box.append(h('<div><h2>Pick a time</h2><p class="muted small" style="margin-top:4px">Video visits run from noon to 8 pm, Atlantic Standard Time (Grenada).</p></div>'));
     if (S.meta.clinicians.length > 1) {
-      const sel = h(`<div class="field" style="max-width:340px;margin-top:12px"><label for="bk_cl">Clinician</label><select id="bk_cl">${S.meta.clinicians.map(c => `<option value="${c.id}" ${c.id === B.clinicianId ? 'selected' : ''}>${esc(c.name)}${c.consultFee != null ? ' · consultation ' + money(c.consultFee) : ''}</option>`).join('')}</select></div>`);
+      const pref = S.meta.primaryClinicianId, team = S.meta.careTeamIds || [];
+      const opt = c => `<option value="${c.id}" ${c.id === B.clinicianId ? 'selected' : ''}>${esc(c.name)}${c.id === pref ? ' (your preferred doctor)' : ''} · ${esc(c.specialty || 'Doctor')}${c.consultFee != null ? ' · ' + money(c.consultFee) : ''}</option>`;
+      const mine = S.meta.clinicians.filter(c => team.includes(c.id)), others = S.meta.clinicians.filter(c => !team.includes(c.id));
+      const sel = h(`<div class="field" style="max-width:520px;margin-top:12px"><label for="bk_cl">Doctor</label><select id="bk_cl">${mine.length ? `<optgroup label="Your doctors">${mine.map(opt).join('')}</optgroup>` : ''}${others.length ? `<optgroup label="Other Telecare doctors">${others.map(opt).join('')}</optgroup>` : ''}</select>
+        ${!team.includes(B.clinicianId) ? '<p class="small muted" style="margin-top:6px">This doctor will be able to see your health record so they can treat you. You can remove them later in Privacy &amp; security.</p>' : ''}</div>`);
       sel.querySelector('select').onchange = e => { B.clinicianId = e.target.value; B.start = null; drawBook(box); };
       box.append(sel);
     }
@@ -1674,6 +1679,7 @@ function accessPill(access, primaryName) {
   if (access === 'referral') return `<span class="pill info" title="Primary: ${esc(primaryName || '')}">Referred</span>`;
   if (access === 'emergency') return '<span class="pill crit">Emergency</span>';
   if (access === 'share') return '<span class="pill neutral">Shared (read-only)</span>';
+  if (access === 'patient') return '<span class="pill info">Chosen by patient</span>';
   return '<span class="pill neutral">-</span>';
 }
 
@@ -1701,7 +1707,7 @@ function careTeamPanel(p, C) {
   hist.style.gridColumn = '1 / -1';
   (C.grants || []).forEach(g => {
     const live = g.active && (!g.expiresAt || g.expiresAt > Date.now());
-    const r = h(`<div class="li"><span class="ico" style="${g.type === 'emergency' ? 'background:var(--crit-soft);color:var(--crit)' : ''}">${ic(g.type === 'emergency' ? 'alert' : 'send')}</span><div class="main"><div class="t">${g.type === 'emergency' ? 'Emergency access: ' : g.type === 'share' ? 'Read-only file share: ' : 'Referral: '}${esc(g.clinicianName)} ${live ? '<span class="pill good">Active</span>' : '<span class="pill neutral">Ended</span>'}</div>
+    const r = h(`<div class="li"><span class="ico" style="${g.type === 'emergency' ? 'background:var(--crit-soft);color:var(--crit)' : ''}">${ic(g.type === 'emergency' ? 'alert' : 'send')}</span><div class="main"><div class="t">${g.type === 'emergency' ? 'Emergency access: ' : g.type === 'share' ? 'Read-only file share: ' : g.type === 'patient' ? 'Chosen by the patient: ' : 'Referral: '}${esc(g.clinicianName)} ${live ? '<span class="pill good">Active</span>' : '<span class="pill neutral">Ended</span>'}</div>
       <div class="sub">${g.fromName ? 'From ' + esc(g.fromName) + ' · ' : ''}${esc(g.reason)} · ${fmtDT(g.createdAt)}${g.expiresAt ? ' · expires ' + fmtDT(g.expiresAt) : ''}</div></div></div>`);
     if (live && [g.fromId, g.clinicianId, p.primaryClinicianId].includes(S.user.id)) r.append(btn('End', 'btn-ghost btn-sm', async () => {
       if (!await confirmDialog('End this access?', g.clinicianName + ' will no longer be able to open this chart.', 'End access', 'btn-danger')) return;

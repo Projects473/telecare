@@ -168,7 +168,10 @@ function apptFor(req, res, { mustOwn } = {}) {
   return a;
 }
 function bookableClinicians(u, patient) {
-  if (u.role === 'patient') return [...careTeam(u)].map(id => db.get('users', id)).filter(c => activeUser(c));
+  if (u.role === 'patient') {   // any verified doctor; the preferred doctor first
+    const all = db.filter('users', c => c.role === 'clinician' && activeUser(c));
+    return all.sort((a, b) => (b.id === u.primaryClinicianId) - (a.id === u.primaryClinicianId) || a.name.localeCompare(b.name));
+  }
   if (u.role === 'admin') { const team = patient ? careTeam(patient) : null; return clinicianIdsOf(u.practiceId).filter(id => !team || team.has(id)).map(id => db.get('users', id)); }
   if (u.role === 'clinician') return [u];
   return [];
@@ -734,7 +737,8 @@ app.get('/api/meta', auth, (req, res) => {
     clinicians: (u.role === 'patient' ? bookableClinicians(u) : (u.role === 'clinician' || u.role === 'admin') ? clinicianIdsOf(u.practiceId).map(id => db.get('users', id)) : []).map(brief),
     docCategories: u.role === 'patient' ? PATIENT_DOC_CATS : VERIFY_DOC_CATS, iceServers: ICE_SERVERS };
   if (u.role === 'clinician') { out.directory = db.filter('users', x => x.role === 'clinician' && x.id !== u.id && activeUser(x)).map(brief); out.fees = feesOf(u); }
-  if (u.role === 'patient') out.primaryClinicianId = u.primaryClinicianId;
+  if (u.role === 'patient') { out.primaryClinicianId = u.primaryClinicianId; out.careTeamIds = [...careTeam(u)];
+    out.careGrants = activeGrants(u.id).filter(g => g.type !== 'share').map(g => ({ id: g.id, clinicianId: g.clinicianId, type: g.type, createdAt: g.createdAt })); }
   res.json(out);
 });
 app.get('/api/summary', auth, (req, res) => {
@@ -918,6 +922,16 @@ app.patch('/api/patients/:id', auth, (req, res) => {
   if (b.insurer != null && REF.INSURERS.includes(b.insurer)) patch.insurer = b.insurer;
   if (b.policyNo != null) patch.policyNo = str(b.policyNo, 40);
   if (b.preferredPharmacy != null && (b.preferredPharmacy === '' || pharmacyNames().includes(b.preferredPharmacy))) patch.preferredPharmacy = b.preferredPharmacy;
+  if (me.role === 'patient' && b.primaryClinicianId && b.primaryClinicianId !== p.primaryClinicianId) {
+    const doc = db.get('users', b.primaryClinicianId);
+    if (!doc || doc.role !== 'clinician' || !activeUser(doc)) return res.status(400).json({ error: 'Choose a doctor' });
+    const old = p.primaryClinicianId;
+    patch.primaryClinicianId = doc.id;
+    // the previous doctor keeps access as a care-team doctor, which the patient can remove in Privacy & security
+    if (old && !activeGrants(p.id).some(g => g.clinicianId === old && g.type !== 'share')) db.insert('referrals', { id: db.id('ref'), type: 'patient', patientId: p.id, clinicianId: old, fromId: p.id, reason: 'Previous preferred doctor', active: true, createdAt: Date.now(), expiresAt: null });
+    activeGrants(p.id).filter(g => g.clinicianId === doc.id && g.type !== 'share').forEach(g => { g.active = false; g.endedAt = Date.now(); g.endedBy = p.id; });
+    tell(doc.id, { title: p.name + ' chose you as their preferred doctor', link: 'patients', mail: { subject: 'A patient chose you as their preferred doctor', lines: ['A patient on Telecare Grenada chose you as their preferred doctor.', 'Sign in to see their details.'] } });
+  }
   if (me.role === 'admin' && b.name) patch.name = str(b.name, 120);
   db.update('users', p.id, patch);
   audit(me, { clinician: 'Updated chart', admin: 'Updated registration', patient: 'Updated profile' }[me.role], p.name + ': ' + Object.keys(patch).join(', '), { patientId: p.id });
@@ -957,12 +971,13 @@ app.post('/api/patients/:id/referrals', auth, CLIN, (req, res) => {
   refreshCare(p);
   res.json({ referral: grantView(g) });
 });
-app.post('/api/referrals/:id/end', auth, CLIN, (req, res) => {
+app.post('/api/referrals/:id/end', auth, only('clinician', 'patient'), (req, res) => {
   const g = db.get('referrals', req.params.id); const p = g && db.get('users', g.patientId);
   if (!g || !g.active || !p || ![g.fromId, g.clinicianId, p.primaryClinicianId].includes(req.user.id)) { denied(req, 'referral'); return res.status(404).json({ error: 'Referral not found' }); }
+  if (db.find('appointments', a => a.patientId === p.id && a.clinicianId === g.clinicianId && ['scheduled', 'checked_in', 'in_progress'].includes(a.status)) && req.user.id === p.id) return res.status(400).json({ error: 'Cancel your upcoming visit with this doctor first' });
   const before = staffFor(p);
   g.active = false; g.endedAt = Date.now(); g.endedBy = req.user.id; db.save();
-  audit(req.user, { emergency: 'Ended emergency access', share: 'Ended file share', referral: 'Ended referral' }[g.type], p.name + ', ' + nameOf(g.clinicianId), { patientId: p.id });
+  audit(req.user, { emergency: 'Ended emergency access', share: 'Ended file share', referral: 'Ended referral', patient: 'Removed doctor from care team' }[g.type], p.name + ', ' + nameOf(g.clinicianId), { patientId: p.id });
   if (g.clinicianId !== req.user.id) tell(g.clinicianId, { title: 'Your access to ' + p.name + '\'s file ended', mail: false });
   ping(before, p.id);
   res.json({ ok: true });
@@ -1023,6 +1038,10 @@ app.post('/api/appointments', auth, (req, res) => {
     status: 'scheduled', note: '', instructions: '', emCode: null, dx: [], followUp: '', avs: null, invoiceId: null, createdAt: Date.now(), completedAt: null
   });
   audit(me, 'Booked appointment', patient.name + ' with ' + clin.name + ', ' + new Date(start).toISOString(), { patientId: patient.id, practiceId: clin.practiceId });
+  if (me.role === 'patient' && !careTeam(patient).has(clin.id)) {   // the patient chose this doctor, so the doctor may open their record
+    db.insert('referrals', { id: db.id('ref'), type: 'patient', patientId: patient.id, clinicianId: clin.id, fromId: patient.id, reason: 'Patient booked a visit', active: true, createdAt: Date.now(), expiresAt: null });
+    audit(me, 'Added doctor to own care team', clin.name, { patientId: patient.id });
+  }
   tell(patient.id, { title: 'Appointment booked: ' + fmtWhen(start) + ' with ' + clin.name, link: 'visits', toast: me.id !== patient.id, mail: { subject: 'Your appointment is booked', lines: apptMailLines(a, 'patient') } });
   if (me.id !== clin.id) tell(clin.id, { title: 'New appointment: ' + patient.name + ', ' + fmtWhen(start), link: 'schedule', mail: { subject: 'New appointment booked', lines: ['A patient booked a visit with you.', ...apptMailLines(a, 'staff')] } });
   practiceDesk(clin.practiceId).filter(x => x !== me.id).forEach(x => tell(x, { title: 'New booking: ' + patient.name + ' with ' + clin.name, link: 'schedule', mail: false, toast: false }));
