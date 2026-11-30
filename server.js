@@ -48,16 +48,26 @@ const REQUIRE_CERTS = process.env.REQUIRE_CERTIFICATES === 'true';
 /* Video relay: STUN finds a direct path; a TURN relay is needed when either side is on a mobile network or strict Wi-Fi.
    Set TURN_URL (comma-separated, e.g. turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443), TURN_USERNAME, TURN_CREDENTIAL. */
 const STUN = { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] };
-/* With no TURN_URL, the beta uses Metered's free Open Relay (TURN_RELAY=off turns it off). It authenticates with a shared secret,
-   so each user gets short-lived credentials. Video stays end-to-end encrypted (DTLS-SRTP); the relay only forwards packets. */
-const RELAY_HOST = process.env.TURN_RELAY_HOST || 'staticauth.openrelay.metered.ca';
-const RELAY_SECRET = process.env.TURN_RELAY_SECRET || 'openrelayprojectsecret';
-function iceServersFor(uid) {
+/* Video relay (TURN), in order of preference:
+   1. TURN_CREDENTIALS_URL: a Metered (or compatible) URL that returns an iceServers list, e.g.
+      https://YOURAPP.metered.live/api/v1/turn/credentials?apiKey=KEY  (free account: 20 GB a month)
+   2. TURN_URL + TURN_USERNAME + TURN_CREDENTIAL: any fixed TURN server
+   Without either, only direct connections are tried, which fail on many mobile and strict networks. */
+let iceCache = { at: 0, list: null };
+async function iceServers() {
+  if (process.env.TURN_CREDENTIALS_URL) {
+    if (iceCache.list && Date.now() - iceCache.at < 30 * 6e4) return iceCache.list;
+    try {
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 6000);
+      const r = await fetch(process.env.TURN_CREDENTIALS_URL, { signal: ctl.signal }).finally(() => clearTimeout(t));
+      const list = await r.json();
+      if (Array.isArray(list) && list.length) { iceCache = { at: Date.now(), list: [STUN, ...list] }; return iceCache.list; }
+      console.error('TURN credentials: unexpected answer', r.status);
+    } catch (e) { console.error('TURN credentials:', e.message); }
+    if (iceCache.list) return iceCache.list;
+  }
   if (process.env.TURN_URL) return [STUN, { urls: process.env.TURN_URL.split(',').map(x => x.trim()).filter(Boolean), username: process.env.TURN_USERNAME || '', credential: process.env.TURN_CREDENTIAL || '' }];
-  if (process.env.TURN_RELAY === 'off') return [STUN];
-  const username = Math.floor(Date.now() / 1000 + 24 * 3600) + ':' + String(uid).slice(-12);
-  const credential = require('crypto').createHmac('sha1', RELAY_SECRET).update(username).digest('base64');
-  return [STUN, { urls: ['turn:' + RELAY_HOST + ':80', 'turn:' + RELAY_HOST + ':80?transport=tcp', 'turn:' + RELAY_HOST + ':443', 'turns:' + RELAY_HOST + ':443?transport=tcp'], username, credential }];
+  return [STUN];
 }
 
 const app = express();
@@ -783,12 +793,12 @@ app.get('/api/owner/outbox', auth, OWNER, (req, res) => {
 /* ======================================================================
    META & SUMMARY
    ====================================================================== */
-app.get('/api/meta', auth, (req, res) => {
+app.get('/api/meta', auth, async (req, res) => {
   const u = req.user;
   const out = { em: REF.EM_CODES, icd: REF.ICD10, pharmacies: pharmacyNames(), insurers: REF.INSURERS, coveragePct: REF.COVERAGE_PCT,
     labs: Object.entries(REF.LAB_TESTS).map(([key, t]) => ({ key, name: t.name })), idleMs: IDLE_MS, emailConfigured: mailer.configured,
     clinicians: (u.role === 'patient' ? bookableClinicians(u) : (u.role === 'clinician' || u.role === 'admin') ? clinicianIdsOf(u.practiceId).map(id => db.get('users', id)) : []).map(brief),
-    docCategories: u.role === 'patient' ? PATIENT_DOC_CATS : VERIFY_DOC_CATS, iceServers: iceServersFor(u.id) };
+    docCategories: u.role === 'patient' ? PATIENT_DOC_CATS : VERIFY_DOC_CATS, iceServers: await iceServers() };
   if (u.role === 'clinician') { out.directory = db.filter('users', x => x.role === 'clinician' && x.id !== u.id && activeUser(x)).map(brief); out.fees = feesOf(u); }
   if (u.role === 'patient') { out.primaryClinicianId = u.primaryClinicianId; out.careTeamIds = [...careTeam(u)];
     out.careGrants = activeGrants(u.id).filter(g => g.type !== 'share').map(g => ({ id: g.id, clinicianId: g.clinicianId, type: g.type, createdAt: g.createdAt })); }

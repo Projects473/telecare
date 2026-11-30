@@ -147,7 +147,7 @@ function renderAuth() {
     }
     form.append(h(`<div class="field"><label for="a_email">Email</label><input id="a_email" type="email" autocomplete="${mode === 'login' ? 'username' : 'email'}" placeholder="you@example.com"></div>`));
     form.append(h(`<div class="field"><label for="a_pass">Password</label><input id="a_pass" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" placeholder="${mode === 'login' ? 'Your password' : pwRules}"></div>`));
-    if (mode === 'login') { const fp = h(`<button type="button" class="linkbtn" style="margin-top:8px">Forgot password?</button>`); fp.onclick = () => { mode = 'forgot'; draw(); }; form.append(fp); }
+    if (mode === 'login') { const fp = h(`<div class="row" style="justify-content:space-between;margin-top:8px;flex-wrap:wrap;gap:8px"><button type="button" class="linkbtn" id="fpBtn">Forgot password?</button><button type="button" class="linkbtn" id="ccBtn">Test my camera</button></div>`); fp.querySelector('#fpBtn').onclick = () => { mode = 'forgot'; draw(); }; fp.querySelector('#ccBtn').onclick = () => openCameraCheck(false); form.append(fp); }
     if (mode === 'register' && role === 'patient') {
       form.append(h(`<div class="field"><label for="a_doc">Preferred doctor</label><select id="a_doc"><option value="">Choose your preferred doctor</option>${directory.clinicians.map(c => `<option value="${c.id}">${esc(c.name)} · ${esc(c.specialty || '')} · consultation ${money(c.consultFee)}</option>`).join('')}</select></div>`));
       form.append(h(`<div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="a_dob">Date of birth</label><input id="a_dob" type="date"></div><div class="field" style="margin:0"><label for="a_ins">Insurance</label><select id="a_ins">${(directory.insurers || INSURERS).map(i => `<option>${esc(i)}</option>`).join('')}</select></div></div>`));
@@ -716,3 +716,99 @@ OV.security = securityPage;
 /* shared routes for every role */
 [PV, CV, AV, RV, OV].forEach(V => { V.notifications = notificationsPage; });
 CV.profile = staffProfilePage; AV.profile = staffProfilePage; RV.profile = staffProfilePage; OV.profile = staffProfilePage;
+
+/* ======================= camera and connection check ======================= */
+async function runCameraCheck(out, preview, { withRelay } = {}) {
+  const lines = [], row = (ok, label, detail) => { lines.push((ok === true ? 'OK   ' : ok === false ? 'FAIL ' : 'INFO ') + label + (detail ? ': ' + detail : ''));
+    out.append(h(`<div class="hrow"><span class="hdot ${ok === false ? 'crit' : 'good'}">${ic(ok === false ? 'alert' : 'check', 13)}</span><div><b>${esc(label)}</b>${detail ? `<div class="small muted">${esc(detail)}</div>` : ''}</div></div>`)); };
+  const ua = navigator.userAgent;
+  const inApp = /FBAN|FBAV|Instagram|WhatsApp|Line\/|; wv\)|GSA\//.test(ua);
+  row(!inApp, 'Browser', inApp ? 'This looks like an in-app browser (for example inside WhatsApp or Facebook). Open the link in Chrome or Safari instead.' : (ua.match(/(Edg|Chrome|CriOS|Firefox|FxiOS|Version)\/[\d.]+/) || ['Unknown'])[0] + (/(iPhone|iPad)/.test(ua) ? ' on iOS' : /Android/.test(ua) ? ' on Android' : ''));
+  row(window.isSecureContext, 'Secure connection', window.isSecureContext ? 'HTTPS' : 'Not secure: cameras only work on https');
+  const md = navigator.mediaDevices;
+  if (!md || !md.getUserMedia) { row(false, 'Camera support', 'This browser cannot use the camera. Update it, or use Chrome, Safari or Edge.'); return lines; }
+  try { const p = navigator.permissions && await navigator.permissions.query({ name: 'camera' }); if (p) row(p.state !== 'denied', 'Camera permission', p.state === 'denied' ? 'Blocked. Allow the camera for this site in your browser settings, then reload.' : p.state); } catch {}
+  let stream = null;
+  try {
+    stream = await md.getUserMedia({ video: { facingMode: 'user' }, audio: true });
+    const v = stream.getVideoTracks()[0], a = stream.getAudioTracks()[0], st = v ? v.getSettings() : {};
+    row(!!v, 'Camera', v ? (v.label || 'Camera') + ', ' + (st.width || '?') + 'x' + (st.height || '?') + ', ' + v.readyState : 'No video track');
+    row(!!a, 'Microphone', a ? (a.label || 'Microphone') : 'No audio track');
+    preview.srcObject = stream; preview.muted = true; preview.hidden = false;
+    try { await preview.play(); } catch (e) { row(false, 'Video playback', e.name + ': ' + e.message); }
+    await new Promise(r => setTimeout(r, 1500));
+    row(preview.videoWidth > 0, 'Picture on screen', preview.videoWidth > 0 ? preview.videoWidth + 'x' + preview.videoHeight : 'The camera started but no picture appeared');
+  } catch (e) { row(false, 'Camera', e.name + ': ' + mediaError(e)); }
+  try { const ds = await md.enumerateDevices(); row(null, 'Devices', ds.filter(d => d.kind === 'videoinput').length + ' camera(s), ' + ds.filter(d => d.kind === 'audioinput').length + ' microphone(s)'); } catch {}
+  if (withRelay) {
+    let ice = [{ urls: 'stun:stun.l.google.com:19302' }];
+    try { ice = (await api('/meta', { bg: true })).iceServers || ice; } catch {}
+    const found = { host: 0, srflx: 0, relay: 0 };
+    try {
+      const pc = new RTCPeerConnection({ iceServers: ice }); pc.createDataChannel('t');
+      pc.onicecandidate = e => { const c = e.candidate && e.candidate.candidate; const m = c && c.match(/ typ (\w+)/); if (m && found[m[1]] != null) found[m[1]]++; };
+      await pc.setLocalDescription(await pc.createOffer());
+      await new Promise(r => setTimeout(r, 7000)); pc.close();
+      row(found.srflx + found.relay > 0, 'Internet route for video', found.srflx ? 'Direct route found' : 'No direct route');
+      row(found.relay > 0, 'Video relay', found.relay ? 'Reachable, so calls can connect even on strict networks' : 'Not reachable from this network. Calls may fail; try another Wi-Fi or mobile data.');
+    } catch (e) { row(false, 'Network test', e.message); }
+    row(!!(S.ws && S.ws.readyState === 1), 'Live connection to Telecare', S.ws && S.ws.readyState === 1 ? 'Connected' : 'Not connected. Reload the page.');
+  }
+  if (stream) setTimeout(() => stream.getTracks().forEach(t => t.stop()), 15000);
+  lines.push('Device: ' + ua);
+  return lines;
+}
+function cameraCheckBody(withRelay) {
+  const body = h(`<div><p class="muted" style="margin-bottom:12px">This checks your camera, microphone and connection on this device. When your browser asks, tap <b>Allow</b>.</p>
+    <video id="ccPrev" autoplay playsinline muted hidden style="width:100%;max-height:240px;border-radius:12px;background:#06201d;object-fit:cover;margin-bottom:10px"></video>
+    <div id="ccOut"></div><div id="ccRep" style="margin-top:12px"></div></div>`);
+  const out = body.querySelector('#ccOut');
+  out.append(h('<div class="loading" id="ccWait">Checking… this takes about 10 seconds</div>'));
+  runCameraCheck(out, body.querySelector('#ccPrev'), { withRelay }).then(lines => {
+    const w = body.querySelector('#ccWait'); if (w) w.remove();
+    const report = 'Telecare camera check ' + new Date().toISOString() + '\n' + lines.join('\n');
+    const rep = body.querySelector('#ccRep');
+    rep.append(h(`<p class="small muted" style="margin-bottom:6px">If something failed, copy this report and send it to the Telecare team.</p>`));
+    rep.append(btn('Copy report', 'btn-ghost btn-sm', async () => { try { await navigator.clipboard.writeText(report); toast('Report copied'); } catch { const t = h(`<textarea rows="6" style="width:100%;font-size:12px">${esc(report)}</textarea>`); rep.append(t); t.select(); } }, 'doc'));
+  });
+  return body;
+}
+function openCameraCheck(withRelay) { modal({ title: 'Camera and connection check', body: cameraCheckBody(withRelay), wide: true, actions: [{ label: 'Done', kind: 'btn-primary' }] }); }
+
+/* in-call report: what this device sees of the live call */
+async function callReport() {
+  const c = S.call, L = [];
+  const sv = $('#selfVid'), rv = $('#remoteVid');
+  L.push('Telecare call report ' + new Date().toISOString());
+  if (!c) { L.push('No call in progress on this page'); return L; }
+  const lt = c.local ? c.local.getTracks() : [];
+  L.push('My camera: ' + (lt.find(t => t.kind === 'video') ? (t => t.label + ' ' + t.readyState + (t.enabled ? '' : ' (turned off)'))(lt.find(t => t.kind === 'video')) : 'NOT STARTED'));
+  L.push('My microphone: ' + (lt.find(t => t.kind === 'audio') ? lt.find(t => t.kind === 'audio').readyState : 'NOT STARTED'));
+  L.push('My picture on screen: ' + (sv ? sv.videoWidth + 'x' + sv.videoHeight + (sv.paused ? ' (paused)' : '') : 'no element'));
+  L.push('Live connection to Telecare: ' + (S.ws ? ['connecting', 'open', 'closing', 'closed'][S.ws.readyState] : 'none'));
+  const pc = c.pc;
+  if (pc) {
+    L.push('Call: signalling ' + pc.signalingState + ', connection ' + pc.connectionState + ', network ' + pc.iceConnectionState);
+    try {
+      const stats = await pc.getStats(); let pair = null; const byId = {};
+      stats.forEach(r => { byId[r.id] = r; if (r.type === 'candidate-pair' && (r.nominated || r.selected) && r.state === 'succeeded') pair = r; });
+      if (pair) { const lc = byId[pair.localCandidateId] || {}, rc = byId[pair.remoteCandidateId] || {}; L.push('Route: me ' + (lc.candidateType || '?') + ' ' + (lc.protocol || '') + ', them ' + (rc.candidateType || '?') + ' (relay means the relay server is carrying the video)'); }
+      else L.push('Route: none found yet');
+      let inV = null; stats.forEach(r => { if (r.type === 'inbound-rtp' && r.kind === 'video') inV = r; });
+      L.push('Video received: ' + (inV ? (inV.framesDecoded || 0) + ' frames, ' + Math.round((inV.bytesReceived || 0) / 1024) + ' KB' : 'none'));
+    } catch {}
+  } else L.push('Call: not set up');
+  L.push('Their picture on screen: ' + (rv && !rv.hidden ? rv.videoWidth + 'x' + rv.videoHeight + (rv.paused ? ' (paused)' : '') : 'not received'));
+  L.push('Relay configured: ' + (((S.meta && S.meta.iceServers) || []).some(s => [].concat(s.urls).some(u => /^turns?:/.test(u))) ? 'yes' : 'no'));
+  L.push('Device: ' + navigator.userAgent);
+  return L;
+}
+async function openCallReport() {
+  const L = await callReport(), report = L.join('\n');
+  const body = h(`<div><p class="muted" style="margin-bottom:10px">What this device sees of the call right now. Copy it and send it to the Telecare team if video is not working.</p><pre style="white-space:pre-wrap;font-size:12px;background:var(--surface-2);padding:12px;border-radius:10px;max-height:320px;overflow:auto">${esc(report)}</pre><div id="crAct" class="wrapflex" style="margin-top:10px"></div></div>`);
+  body.querySelector('#crAct').append(btn('Copy report', 'btn-ghost btn-sm', async () => { try { await navigator.clipboard.writeText(report); toast('Report copied'); } catch { toast('Select the text above and copy it', true); } }, 'doc'),
+    btn('Restart my camera', 'btn-ghost btn-sm', () => { closeModal(); const a = S.call && S.call.id; if (a) { cleanupCall(); render(); } }, 'video'));
+  modal({ title: 'Video help', body, wide: true, actions: [{ label: 'Close', kind: 'btn-primary' }] });
+}
+/* the full check is also a page for signed-in users */
+[PV, CV, AV, RV, OV].forEach(V => { V['camera-check'] = async () => { const w = wrap(pageHead('Help', 'Camera and connection check', 'Run this on the device you use for video visits.')); const c = card(null); c.append(h('<div class="card-body"></div>')); c.querySelector('.card-body').append(cameraCheckBody(true)); w.append(c); return w; }; });

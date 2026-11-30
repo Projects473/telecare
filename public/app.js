@@ -1865,7 +1865,8 @@ async function callPage(aid) {
   const mic = btn('Mute', 'btn-ghost', () => { const t = S.call && S.call.local && S.call.local.getAudioTracks()[0]; if (t) { t.enabled = !t.enabled; mic.querySelector('span').textContent = t.enabled ? 'Mute' : 'Unmute'; } });
   const cam = btn('Camera off', 'btn-ghost', () => { const t = S.call && S.call.local && S.call.local.getVideoTracks()[0]; if (t) { t.enabled = !t.enabled; cam.querySelector('span').textContent = t.enabled ? 'Camera off' : 'Camera on'; const sv = $('#selfVid'); if (sv) sv.classList.toggle('off', !t.enabled); } else toast('No camera is connected to this visit', true); }, 'video');
   const end = btn('End visit', 'btn-danger', () => { wsSend({ type: 'hangup' }); cleanupCall(); go(backTo); });
-  ctrl.append(mic, cam, end);
+  const help = btn('Video help', 'btn-ghost', () => openCallReport(), 'shield');
+  ctrl.append(mic, cam, end, help);
   grid.querySelector('#cForm').onsubmit = e => { e.preventDefault(); const i = grid.querySelector('#cIn'); const t = i.value.trim(); if (!t) return; addChat('You', t, true); wsSend({ type: 'chat', body: t }); i.value = ''; };
   const page = wrap(head, grid);
   S.onMount = () => startCall(a);
