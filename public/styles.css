@@ -636,3 +636,8 @@ a.who:hover{background:var(--surface-2);color:var(--fg)}
 .stage.daily{aspect-ratio:auto;height:min(72vh,680px);background:#0b1f1c}
 .dailyframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 @media (max-width:900px){.callgrid .stage.daily{aspect-ratio:auto;height:72vh;max-height:none}}
+/* v5.15: the other person's video fills the stage on its own layer (Safari can leave percentage heights unresolved inside aspect-ratio boxes) */
+.stage{isolation:isolate;-webkit-mask-image:-webkit-radial-gradient(white,black);min-height:240px}
+.stage #remoteVid{position:absolute;inset:0;width:100%;height:100%;display:block;object-fit:contain;background:#000;z-index:1;transform:translateZ(0)}
+.stage #remoteVid[hidden]{display:none}
+.stage .selfvid{z-index:2;transform:translateZ(0) scaleX(-1)}
