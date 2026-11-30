@@ -781,6 +781,15 @@ async function callReport() {
   const sv = $('#selfVid'), rv = $('#remoteVid');
   L.push('Telecare call report ' + new Date().toISOString());
   if (!c) { L.push('No call in progress on this page'); return L; }
+  if (c.daily) {
+    L.push('Video provider: Daily');
+    L.push('Signed in as: ' + S.user.name + ' (' + ({ clinician: 'doctor', patient: 'patient' }[S.user.role] || S.user.role) + '), appointment ' + c.id.slice(-6));
+    L.push('Video window: ' + (c.frame ? 'open' : 'not opened'));
+    L.push('Other person on this visit page: ' + (c.others ? 'yes' : 'no'));
+    L.push('Tip: use the camera, microphone and settings buttons inside the video window. If the camera is blocked, allow it in the browser settings and tap Restart.');
+    L.push('Device: ' + navigator.userAgent);
+    return L;
+  }
   const lt = c.local ? c.local.getTracks() : [];
   L.push('My camera: ' + (lt.find(t => t.kind === 'video') ? (t => t.label + ' ' + t.readyState + (t.enabled ? '' : ' (turned off)') + (t.muted ? ' (PAUSED BY THE BROWSER: another tab or app is using the camera)' : ''))(lt.find(t => t.kind === 'video')) : 'NOT STARTED'));
   L.push('My microphone: ' + (lt.find(t => t.kind === 'audio') ? lt.find(t => t.kind === 'audio').readyState : 'NOT STARTED'));

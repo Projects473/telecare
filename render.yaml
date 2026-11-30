@@ -32,6 +32,8 @@ services:
         sync: false
       - key: MAIL_FROM
         sync: false           # e.g. Telecare Grenada <no-reply@yourdomain.gd>
+      - key: DAILY_API_KEY
+        sync: false           # Daily (daily.co) video visits. When set, Daily runs the video; Telecare's own video is the fallback
       - key: TURN_CREDENTIALS_URL
         sync: false           # Metered TURN credentials URL (free account) so video works on mobile data
       - key: TURN_URL

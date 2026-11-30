@@ -83,16 +83,19 @@ function limiter(max, windowMs) {
 }
 
 /* ---------------- HTTP security headers (164.312(e) transmission security) ---------------- */
+let videoOrigin = () => null;   // set by server.js when Daily video is on, so its call window may load and use the camera
+function setVideoOrigin(fn) { videoOrigin = fn; }
 function headers(req, res, next) {
+  const vo = videoOrigin();
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com", "img-src 'self' data: blob:", "media-src 'self' blob: mediastream:",
-    "connect-src 'self' ws: wss:", "frame-ancestors 'none'", "base-uri 'self'", "form-action 'self'", "object-src 'none'", "worker-src 'self'"
+    "connect-src 'self' ws: wss:", "frame-ancestors 'none'", "frame-src " + (vo ? vo : "'none'"), "base-uri 'self'", "form-action 'self'", "object-src 'none'", "worker-src 'self'"
   ].join('; '));
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(), payment=(), usb=()');
+  res.setHeader('Permissions-Policy', vo ? `camera=(self "${vo}"), microphone=(self "${vo}"), display-capture=(self "${vo}"), autoplay=(self "${vo}"), fullscreen=(self "${vo}"), geolocation=(), payment=(), usb=()` : 'camera=(self), microphone=(self), geolocation=(), payment=(), usb=()');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -100,4 +103,4 @@ function headers(req, res, next) {
   next();
 }
 
-module.exports = { passwordProblem, tempPassword, newToken, hashToken, newTotpSecret, totpNow, totpVerify, limiter, headers };
+module.exports = { setVideoOrigin, passwordProblem, tempPassword, newToken, hashToken, newTotpSecret, totpNow, totpVerify, limiter, headers };

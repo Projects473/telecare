@@ -1876,10 +1876,10 @@ async function callPage(aid) {
   const cam = btn('Camera off', 'btn-ghost', () => { const t = S.call && S.call.local && S.call.local.getVideoTracks()[0]; if (t) { t.enabled = !t.enabled; cam.querySelector('span').textContent = t.enabled ? 'Camera off' : 'Camera on'; const sv = $('#selfVid'); if (sv) sv.classList.toggle('off', !t.enabled); } else toast('No camera is connected to this visit', true); }, 'video');
   const end = btn('End visit', 'btn-danger', () => { wsSend({ type: 'hangup' }); cleanupCall(); go(backTo); });
   const help = btn('Video help', 'btn-ghost', () => openCallReport(), 'shield');
-  ctrl.append(mic, cam, end, help);
+  if (S.meta && S.meta.videoProvider === 'daily') ctrl.append(end, help); else ctrl.append(mic, cam, end, help);
   grid.querySelector('#cForm').onsubmit = e => { e.preventDefault(); const i = grid.querySelector('#cIn'); const t = i.value.trim(); if (!t) return; addChat('You', t, true); wsSend({ type: 'chat', body: t }); i.value = ''; };
   const page = wrap(head, grid);
-  S.onMount = () => startCall(a);
+  S.onMount = () => (S.meta && S.meta.videoProvider === 'daily' ? startDaily(a) : startCall(a));
   S.lastActive = Date.now();
   try { const { messages } = await api('/appointments/' + aid + '/callmessages'); setTimeout(() => messages.forEach(m => addChat(m.fromName, m.body, m.fromId === S.user.id)), 0); } catch {}
   return page;
@@ -2000,9 +2000,36 @@ async function startCall(a) {
   };
   if (S.ws && S.ws.readyState === 1) wsSend({ type: 'join', appointmentId: a.id });   // otherwise ws.onopen joins
 }
+/* Daily video: its call window sits in the stage; Telecare keeps the chat, notes and controls around it */
+async function startDaily(a) {
+  cleanupCall();
+  const call = S.call = { id: a.id, daily: true, frame: null };
+  call.onSignal = m => {
+    if (m.type === 'chat') addChat(m.fromName, m.body, false);
+    else if (m.type === 'joined') { call.joined = true; call.others = m.others; }
+    else if (m.type === 'peer_joined') { call.others = (call.others || 0) + 1; }
+    else if (m.type === 'peer_left' || m.type === 'hangup') { call.others = Math.max(0, (call.others || 1) - 1); if (m.type === 'hangup') toast('The other person ended the visit'); }
+    else if (m.type === 'join_denied') { call.denied = m.reason; toast(m.reason, true); }
+    else if (m.type === 'replaced') toast('You opened this visit in another window, so chat moved there.', true);
+  };
+  if (S.ws && S.ws.readyState === 1) wsSend({ type: 'join', appointmentId: a.id });   // for the chat; ws.onopen rejoins after a drop
+  setCallStatus('Opening secure video…');
+  try {
+    const { url, token } = await api('/appointments/' + a.id + '/video', { method: 'POST' });
+    if (S.call !== call) return;
+    const st = $('.stage'); if (!st) return;
+    const f = document.createElement('iframe');
+    f.src = url + '?t=' + encodeURIComponent(token);
+    f.allow = 'camera; microphone; autoplay; fullscreen; display-capture';
+    f.title = 'Video visit'; f.className = 'dailyframe';
+    st.classList.add('daily'); st.replaceChildren(f);
+    call.frame = f; call.joined = true;
+  } catch (e) { setCallStatus('Video could not start'); const ph = $('#cPh'); if (ph) ph.lastElementChild.textContent = e.message; }
+}
 function cleanupCall() {
   const c = S.call; if (!c) return;
   S.call = null;
+  if (c.frame) { try { c.frame.src = 'about:blank'; c.frame.remove(); } catch {} }
   wsSend({ type: 'leave' });
   if (c.timer) clearInterval(c.timer);
   try { if (c.pc) c.pc.close(); } catch {}

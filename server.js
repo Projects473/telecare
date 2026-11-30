@@ -29,6 +29,8 @@ const REF = require('./reference');
 const SEC = require('./security');
 const mailer = require('./mailer');
 const SAMPLE = require('./sample')(db);
+const VIDEO = require('./video');
+SEC.setVideoOrigin(VIDEO.origin);
 
 const PORT = process.env.PORT || 4000;
 const PROD = process.env.NODE_ENV === 'production';
@@ -800,7 +802,7 @@ app.get('/api/meta', auth, async (req, res) => {
   const out = { em: REF.EM_CODES, icd: REF.ICD10, pharmacies: pharmacyNames(), insurers: REF.INSURERS, coveragePct: REF.COVERAGE_PCT,
     labs: Object.entries(REF.LAB_TESTS).map(([key, t]) => ({ key, name: t.name })), idleMs: IDLE_MS, emailConfigured: mailer.configured,
     clinicians: (u.role === 'patient' ? bookableClinicians(u) : (u.role === 'clinician' || u.role === 'admin') ? clinicianIdsOf(u.practiceId).map(id => db.get('users', id)) : []).map(brief),
-    docCategories: u.role === 'patient' ? PATIENT_DOC_CATS : VERIFY_DOC_CATS, iceServers: await iceServers() };
+    docCategories: u.role === 'patient' ? PATIENT_DOC_CATS : VERIFY_DOC_CATS, iceServers: VIDEO.enabled ? [] : await iceServers(), videoProvider: VIDEO.enabled ? 'daily' : 'webrtc' };
   if (u.role === 'clinician') { out.directory = db.filter('users', x => x.role === 'clinician' && x.id !== u.id && activeUser(x)).map(brief); out.fees = feesOf(u); }
   if (u.role === 'patient') { out.primaryClinicianId = u.primaryClinicianId; out.careTeamIds = [...careTeam(u)];
     out.careGrants = activeGrants(u.id).filter(g => g.type !== 'share').map(g => ({ id: g.id, clinicianId: g.clinicianId, type: g.type, createdAt: g.createdAt })); }
@@ -1206,6 +1208,20 @@ app.post('/api/appointments/:id/complete', auth, CLIN, (req, res) => {
   ping(practiceStaff(doc.practiceId));
   res.json({ appointment: apptView(a, doc), invoice: invoiceView(inv) });
 });
+/* Daily video: a private room for this appointment, and a token for its patient or doctor only */
+const videoLimit = SEC.limiter(30, 10 * 6e4);
+app.post('/api/appointments/:id/video', auth, CLINICAL_PEOPLE, async (req, res) => {
+  if (!VIDEO.enabled) return res.status(400).json({ error: 'Video provider not configured' });
+  const a = db.get('appointments', req.params.id), u = req.user;
+  if (!a || !((u.role === 'patient' && a.patientId === u.id) || (u.role === 'clinician' && a.clinicianId === u.id))) { if (a) denied(req, 'video room'); return res.status(404).json({ error: 'Only this appointment\'s patient and doctor can join its video visit' }); }
+  if (['cancelled', 'done'].includes(a.status)) return res.status(400).json({ error: 'This visit is ' + (a.status === 'done' ? 'finished' : 'cancelled') });
+  const w = videoLimit(u.id); if (w) return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
+  try {
+    const info = await VIDEO.joinInfo(a.id, { userId: u.id, name: u.role === 'clinician' ? u.name : u.name.split(' ')[0], isDoctor: u.role === 'clinician' });
+    audit(u, 'Joined video visit', nameOf(a.patientId), { patientId: a.patientId });
+    res.json(info);
+  } catch (e) { console.error('video room:', e.message); res.status(502).json({ error: 'The video service did not respond. Try again in a moment, or use the chat.' }); }
+});
 app.get('/api/appointments/:id/callmessages', auth, CLINICAL_PEOPLE, (req, res) => { const a = apptFor(req, res); if (!a) return; res.json({ messages: db.filter('callmsgs', m => m.appointmentId === a.id) }); });
 
 /* ======================================================================
@@ -1597,7 +1613,7 @@ function backfillSamples() {
   });
   if (n) console.log('  Sample data added to ' + n + ' existing account' + (n === 1 ? '' : 's'));
 }
-db.ready.then(bootstrapOwner).then(backfillSamples).then(() => server.listen(PORT, () => {
+db.ready.then(bootstrapOwner).then(backfillSamples).then(() => VIDEO.init()).then(() => server.listen(PORT, () => {
   console.log(`\n  Telecare Grenada running:  ${BASE_URL}`);
   console.log('  Email: ' + (mailer.configured ? 'sending via ' + mailer.provider + ' (' + mailer.from + ')' : 'not configured (emails are recorded in the owner\'s Email log only)'));
   console.log('  Two-step verification required for: ' + REQUIRE_MFA + '\n');
