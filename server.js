@@ -252,6 +252,7 @@ async function sendEmail(u, mail, { force } = {}) {
   db.insert('outbox', { id: db.id('em'), at: Date.now(), uid: u.id, to: u.email, subject: mail.subject, status: r.status, error: r.error || null, preview: redact((mail.lines || []).join(' ') + (mail.url ? ' ' + mail.url : '')) });
   const box = db.all('outbox'); if (box.length > 600) box.splice(0, box.length - 500);
   if (r.status === 'not_configured' && !PROD && mail.url && /invite=|reset=/.test(mail.url)) console.log('  [email not configured] link for ' + u.email + ': ' + mail.url);
+  return r;
 }
 /* tell(): in-app notification + live toast + privacy-safe email, in one place, for every workflow */
 function tell(uid, { title, body = '', link = '', mail, toast = true }) {
@@ -465,7 +466,9 @@ app.post('/api/password/forgot', (req, res) => {
   const u = db.userByEmail(str((req.body || {}).email, 200));
   if (u && u.status !== 'suspended' && !u.disabled) {
     const link = makeLink(u.id, 'reset', 60 * 6e4);
-    sendEmail(u, { subject: 'Reset your Telecare Grenada password', lines: ['We received a request to reset your password.', 'The link below works once and expires in 1 hour. If you did not ask for this, you can ignore this email.'], url: link, buttonLabel: 'Choose a new password' }, { force: true }).catch(() => {});
+    sendEmail(u, { subject: 'Reset your Telecare Grenada password', lines: ['We received a request to reset your password.', 'The link below works once and expires in 1 hour. If you did not ask for this, you can ignore this email.'], url: link, buttonLabel: 'Choose a new password' }, { force: true })
+      .then(r => { if (!r || r.status !== 'sent') owners().forEach(o => tell(o, { title: 'Password reset needed: ' + u.name + ' (' + u.email + ')', body: 'The reset email could not be sent. Create a reset link for them in Users.', link: 'users', mail: false })); })
+      .catch(() => {});
     audit(u, 'Requested password reset', '', { flag: 'security' });
   }
   res.json({ ok: true, emailConfigured: mailer.configured });   // same answer whether or not the account exists
@@ -724,6 +727,26 @@ app.post('/api/owner/providers/:id/decision', auth, OWNER, (req, res) => {
   audit(req.user, { approve: 'Approved', reject: 'Rejected', suspend: 'Revoked access for', reinstate: 'Reinstated' }[action] + ' ' + kind, org.name + (reason ? ': ' + reason : ''), { flag: 'security' });
   ping(owners(), staffIds);
   res.json({ provider: providerView(u) });
+});
+/* Owner: find any account and create a one-time password reset link (for when email cannot be delivered).
+   Shows names, emails, roles and organisations only, never health information. */
+app.get('/api/owner/users', auth, OWNER, (req, res) => {
+  const q = str(req.query.q, 80).toLowerCase();
+  const ROLE = { patient: 'Patient', clinician: 'Doctor', admin: 'Front desk', pharmacist: 'Pharmacy', owner: 'Owner' };
+  const list = db.filter('users', u => !q || (u.name + ' ' + u.email).toLowerCase().includes(q))
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 200)
+    .map(u => ({ id: u.id, name: u.name, email: u.email, role: u.role, roleLabel: u.role === 'pharmacist' && isOrgOwner(u) ? 'Pharmacy manager' : u.role === 'pharmacist' ? 'Pharmacist' : ROLE[u.role],
+      org: (orgOf(u) || {}).name || '', status: u.disabled ? 'disabled' : u.status, createdAt: u.createdAt, locked: !!(u.lockedUntil && u.lockedUntil > Date.now()), avatar: avatarUrl(u) }));
+  res.json({ users: list, total: db.all('users').length });
+});
+app.post('/api/owner/users/:id/reset', auth, OWNER, async (req, res) => {
+  const u = db.get('users', req.params.id);
+  if (!u) return res.status(404).json({ error: 'Account not found' });
+  const link = makeLink(u.id, 'reset', DAY);
+  u.lockedUntil = null; u.failedLogins = 0; revokeSessions(u.id); db.save();
+  const r = await sendEmail(u, { subject: 'Reset your Telecare Grenada password', lines: ['The Telecare Grenada team created a password reset link for you.', 'The link works once and expires in 24 hours.'], url: link, buttonLabel: 'Choose a new password' }, { force: true });
+  audit(req.user, 'Created password reset link', u.name + ' (' + u.email + ')', { flag: 'security' });
+  res.json({ link, emailed: !!(r && r.status === 'sent') });
 });
 app.get('/api/owner/outbox', auth, OWNER, (req, res) => {
   res.json({ emails: db.all('outbox').slice(-200).reverse().map(e => ({ ...e, toName: nameOf(e.uid) })), configured: mailer.configured, from: mailer.from });
@@ -1516,7 +1539,7 @@ async function bootstrapOwner() {
 
 db.ready.then(bootstrapOwner).then(() => server.listen(PORT, () => {
   console.log(`\n  Telecare Grenada running:  ${BASE_URL}`);
-  console.log('  Email: ' + (mailer.configured ? 'sending via SMTP (' + mailer.from + ')' : 'not configured (emails are recorded in the owner\'s Email log only)'));
+  console.log('  Email: ' + (mailer.configured ? 'sending via ' + mailer.provider + ' (' + mailer.from + ')' : 'not configured (emails are recorded in the owner\'s Email log only)'));
   console.log('  Two-step verification required for: ' + REQUIRE_MFA + '\n');
 })).catch(e => { console.error('Could not open the database:', e.message); process.exit(1); });
 

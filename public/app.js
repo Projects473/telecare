@@ -342,7 +342,7 @@ function drawTabbar() {
   const items = NAV[S.user.role].filter(n => n.r), main = TABS[S.user.role], act = activeNav();
   const more = items.filter(n => !main.includes(n.r)), moreBadge = more.some(n => navBadge(n));
   bar.innerHTML = '';
-  main.map(r => items.find(n => n.r === r)).forEach(n => { const b = navBadge(n); bar.append(h(`<a href="#/${n.r}" class="${n.r === act ? 'on' : ''}">${ic(n.i, 22)}<span>${esc(n.l.replace(' & claims', '').replace('Test results', 'Results').replace('Doctors & pharmacies', 'Providers').replace('My practice & staff', 'Practice'))}</span>${b ? `<i class="badge">${b}</i>` : ''}</a>`)); });
+  main.map(r => items.find(n => n.r === r)).forEach(n => { const b = navBadge(n); bar.append(h(`<a href="#/${n.r}" class="${n.r === act ? 'on' : ''}">${ic(n.i, 22)}<span>${esc(n.l.replace(' & claims', '').replace('Test results', 'Results').replace('Doctors & pharmacies', 'Providers').replace('All users', 'Users').replace('My practice & staff', 'Practice'))}</span>${b ? `<i class="badge">${b}</i>` : ''}</a>`)); });
   const m = h(`<button class="${more.some(n => n.r === act) ? 'on' : ''}" aria-label="More">${ic('grid', 22)}<span>More</span>${moreBadge ? '<i class="badge dotb"></i>' : ''}</button>`);
   m.onclick = () => openMoreSheet(more);
   bar.append(m);

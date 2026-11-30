@@ -59,7 +59,8 @@ To reset to the demo data, stop the server and delete the `data/` folder.
 | `DATA_ENCRYPTION_KEY` | yes | Encrypts all data at rest (AES-256-GCM). **Keep a copy in a password manager. If it is lost, the data cannot be read.** |
 | `DATABASE_URL` | yes, to keep data | PostgreSQL connection string (Neon, Supabase, Render Postgres). **Without it, every account registered on the live site is lost when Render restarts or redeploys.** |
 | `OWNER_EMAIL`, `OWNER_NAME` | recommended | Creates the real owner account on first start and emails (or logs) a one-time link to set its password |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | for email | Any SMTP provider: Google Workspace (app password), Microsoft 365, Zoho, Brevo, Resend, Postmark, Mailgun. Port 587 (STARTTLS) or 465. `MAIL_FROM` e.g. `Telecare Grenada <no-reply@yourdomain.gd>` |
+| `BREVO_API_KEY`, `MAIL_FROM` | for email (free plan) | Brevo's email API. Use this on Render's free plan, which blocks outgoing SMTP. `MAIL_FROM` must be a sender verified in Brevo, e.g. `Telecare Grenada <gregghosten@gmail.com>` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | for email (paid hosting) | Any SMTP provider: Google Workspace (app password), Microsoft 365, Zoho, Brevo, Resend, Postmark, Mailgun. Port 587 (STARTTLS) or 465. `MAIL_FROM` e.g. `Telecare Grenada <no-reply@yourdomain.gd>` |
 | `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` | for video on mobile data | A TURN relay so video connects when either side is on a mobile network or strict Wi-Fi (e.g. Metered, Twilio, Cloudflare Calls). `TURN_URL` can list several, comma-separated |
 | `REQUIRE_CERTIFICATES` | at launch | `true` makes the council or pharmacy registration number and certificate upload required. Leave unset during the beta (they are optional) |
 | `REQUIRE_MFA` | optional | `off`, `staff` or `all`. Use `staff` for any pilot |

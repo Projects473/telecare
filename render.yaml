@@ -20,6 +20,8 @@ services:
         sync: false           # the platform owner's email; a one-time set-password link is sent or logged
       - key: OWNER_NAME
         sync: false
+      - key: BREVO_API_KEY
+        sync: false           # email via Brevo's web API (works on Render's free plan, which blocks SMTP)
       - key: SMTP_HOST
         sync: false           # email delivery, e.g. smtp.gmail.com, smtp.office365.com, smtp-relay.brevo.com
       - key: SMTP_PORT

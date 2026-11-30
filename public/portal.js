@@ -121,7 +121,7 @@ function renderAuth() {
       <button class="btn btn-primary btn-lg full" type="submit" style="margin-top:18px">Send reset link</button><button type="button" class="linkbtn" id="fp_back" style="margin-top:14px">Back to sign in</button></form>`);
     f.onsubmit = async e => { e.preventDefault(); const out = f.querySelector('#fp_out'); out.innerHTML = '';
       try { const r = await api('/password/forgot', { body: { email: val(f, '#fp_e') }, quiet: true });
-        out.append(h(`<div class="callout good" style="margin-top:14px">${ic('mail', 18)}<div>If that email has an account, a reset link is on its way. ${r.emailConfigured ? 'Check your inbox and spam folder.' : 'Email delivery is not set up on this server yet, so ask your practice, pharmacy or the platform owner to reset your sign-in.'}</div></div>`)); }
+        out.append(h(`<div class="callout good" style="margin-top:14px">${ic('mail', 18)}<div>If that email has an account, a reset link is on its way. Check your inbox and spam folder. If nothing arrives within a few minutes, contact the Telecare Grenada team and we will send you a reset link another way.</div></div>`)); }
       catch (x) { out.append(errEl(x.message)); } };
     f.querySelector('#fp_back').onclick = () => { mode = 'login'; draw(); };
     cardEl.append(f);
@@ -259,7 +259,7 @@ async function verificationGate(cardEl, signOutBtn) {
 
 /* ======================= navigation (v5) ======================= */
 NAV.owner = [
-  { g: 'Platform' }, { r: 'dashboard', l: 'Overview', i: 'grid' }, { r: 'applications', l: 'Applications', i: 'badge', b: 'pending' }, { r: 'providers', l: 'Doctors & pharmacies', i: 'users' },
+  { g: 'Platform' }, { r: 'dashboard', l: 'Overview', i: 'grid' }, { r: 'applications', l: 'Applications', i: 'badge', b: 'pending' }, { r: 'providers', l: 'Doctors & pharmacies', i: 'users' }, { r: 'users', l: 'All users', i: 'user' },
   { g: 'Oversight' }, { r: 'emails', l: 'Email log', i: 'mail' }, { r: 'activity', l: 'Activity log', i: 'clock' }, { r: 'notifications', l: 'Notifications', i: 'bell', b: 'unreadNotifications' },
   { g: 'Account' }, { r: 'profile', l: 'Profile', i: 'user' }, { r: 'security', l: 'Security', i: 'shield' }];
 (function extendNav() {
@@ -272,7 +272,7 @@ NAV.owner = [
   ins(NAV.pharmacist, 'dashboard', [{ r: 'team', l: 'Pharmacists', i: 'users' }]);
   ins(NAV.pharmacist, 'security', [{ r: 'profile', l: 'Profile', i: 'user' }]);
   NAV.clinician.find(n => n.r === 'practice').l = 'My practice & staff';
-  TABS.owner = ['dashboard', 'applications', 'providers', 'emails'];
+  TABS.owner = ['dashboard', 'applications', 'providers', 'users'];
   TABS.pharmacist = ['dashboard', 'team', 'activity'];
 })();
 
@@ -666,10 +666,35 @@ OV.providers = async kind => {
 OV.emails = async () => {
   const { emails, configured, from } = await api('/owner/outbox');
   const banner = configured ? h(`<div class="callout good" style="margin-bottom:16px">${ic('mail', 18)}<div><b>Email is on.</b> Sending from ${esc(from)}. Emails never include health details; they ask people to sign in.</div></div>`)
-    : h(`<div class="callout warn" style="margin-bottom:16px">${ic('mail', 18)}<div><b>Email is not set up yet</b>, so messages are recorded here but not delivered. Add <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, <code>SMTP_USER</code>, <code>SMTP_PASS</code> and <code>MAIL_FROM</code> in Render, then redeploy. Sign-in links are hidden in this log.</div></div>`);
+    : h(`<div class="callout warn" style="margin-bottom:16px">${ic('mail', 18)}<div><b>Email is not set up yet</b>, so messages are recorded here but not delivered. Add <code>BREVO_API_KEY</code> and <code>MAIL_FROM</code> in Render (recommended on Render's free plan, which blocks SMTP), or the <code>SMTP_</code> settings on a paid plan, then redeploy. Sign-in links are hidden in this log.</div></div>`);
   const st = s => ({ sent: '<span class="pill good">Sent</span>', not_configured: '<span class="pill neutral">Not sent</span>', failed: '<span class="pill crit">Failed</span>' }[s] || esc(s));
   const t = h(`<div class="card"><div class="table-wrap"><table class="t"><thead><tr><th>When</th><th>To</th><th>Subject</th><th>Status</th></tr></thead><tbody>${emails.map(e => `<tr><td class="tnum small">${fmtDT(e.at)}</td><td><b>${esc(e.toName)}</b><div class="small faint">${esc(e.to)}</div></td><td>${esc(e.subject)}<div class="small faint">${esc(e.preview || '').slice(0, 140)}</div></td><td>${st(e.status)}${e.error ? `<div class="small faint">${esc(e.error)}</div>` : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No emails yet</td></tr>'}</tbody></table></div></div>`);
   return wrap(pageHead('Oversight', 'Email log', 'Every email the platform sends: bookings, messages, results, prescriptions, approvals and security alerts.'), banner, t);
+};
+OV.users = async () => {
+  const { users, total } = await api('/owner/users');
+  const search = h(`<input type="search" placeholder="Search by name or email" aria-label="Search users" style="max-width:320px">`);
+  const t = h(`<div class="card"><div class="table-wrap"><table class="t"><thead><tr><th>Name</th><th>Role</th><th>Status</th><th>Joined</th><th></th></tr></thead><tbody></tbody></table></div></div>`);
+  const tb = t.querySelector('tbody');
+  const st = u => u.status === 'active' ? (u.locked ? '<span class="pill warn">Locked</span>' : '<span class="pill good">Active</span>') : u.status === 'pending' ? '<span class="pill warn">Waiting</span>' : `<span class="pill neutral">${esc(u.status)}</span>`;
+  const draw = q => {
+    tb.innerHTML = '';
+    users.filter(u => !q || (u.name + ' ' + u.email).toLowerCase().includes(q.toLowerCase())).forEach(u => {
+      const r = h(`<tr><td><div class="row"><span class="av"></span><div style="min-width:0"><b>${esc(u.name)}</b><div class="small faint">${esc(u.email)}</div></div></div></td><td>${esc(u.roleLabel)}${u.org ? `<div class="small faint">${esc(u.org)}</div>` : ''}</td><td>${st(u)}</td><td class="small">${u.createdAt ? fmtDate(u.createdAt) : '-'}</td><td class="num"></td></tr>`);
+      r.querySelector('.av').replaceWith(avatarEl(u));
+      r.lastElementChild.append(btn('Reset password', 'btn-ghost btn-sm', async () => {
+        if (!await confirmDialog('Create a reset link for ' + u.name + '?', 'They are signed out everywhere and get a one-time link to choose a new password. The link expires in 24 hours. Their old password keeps working until they use it.', 'Create link')) return;
+        const x = await api('/owner/users/' + u.id + '/reset', { method: 'POST' });
+        const box = h(`<div><p class="muted" style="margin-bottom:10px">${x.emailed ? 'The link was emailed to <b>' + esc(u.email) + '</b>. You can also send it yourself:' : 'Email could not be delivered, so send this link to <b>' + esc(u.name) + '</b> yourself, for example on WhatsApp. It works once and expires in 24 hours.'}</p><div class="linkrow"><input readonly value="${esc(x.link)}" aria-label="Reset link"></div></div>`);
+        box.querySelector('.linkrow').append(btn('Copy link', 'btn-ghost btn-sm', async () => { try { await navigator.clipboard.writeText(x.link); toast('Link copied'); } catch { box.querySelector('input').select(); toast('Press Ctrl+C (or Cmd+C) to copy'); } }, 'doc'));
+        modal({ title: 'Password reset link', body: box, actions: [{ label: 'Done', kind: 'btn-primary' }] });
+      }, 'shield'));
+      tb.append(r);
+    });
+    if (!tb.children.length) tb.append(h('<tr><td colspan="5" class="muted">No accounts match that search.</td></tr>'));
+  };
+  search.oninput = () => draw(search.value.trim()); draw('');
+  return wrap(pageHead('Accounts', 'All users', total + ' accounts. Reset a password when someone is locked out or their reset email did not arrive. You see names and roles only, never health records.', [search]), t);
 };
 OV.activity = () => CV.activity();
 OV.security = securityPage;
