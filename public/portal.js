@@ -736,6 +736,7 @@ async function runCameraCheck(out, preview, { withRelay } = {}) {
     row(!!a, 'Microphone', a ? (a.label || 'Microphone') : 'No audio track');
     preview.srcObject = stream; preview.muted = true; preview.hidden = false;
     try { await preview.play(); } catch (e) { row(false, 'Video playback', e.name + ': ' + e.message); }
+    if (typeof paintToCanvas === 'function') paintToCanvas(preview);
     await new Promise(r => setTimeout(r, 1500));
     row(preview.videoWidth > 0, 'Picture on screen', preview.videoWidth > 0 ? preview.videoWidth + 'x' + preview.videoHeight : 'The camera started but no picture appeared');
   } catch (e) { row(false, 'Camera', e.name + ': ' + mediaError(e)); }
@@ -793,6 +794,7 @@ async function callReport() {
     L.push('Receiving: ' + (c.remote ? c.remote.getTracks().map(t => t.kind + (t.muted ? ' (no data yet)' : '')).join(' and ') : 'nothing'));
     const rv = document.getElementById('remoteVid');
     L.push('Other person on my screen: ' + (rv ? (rv.hidden ? 'hidden' : rv.videoWidth ? rv.videoWidth + 'x' + rv.videoHeight + (rv.paused ? ', PAUSED' : ', playing') : 'no picture yet' + (rv.paused ? ', paused' : '')) : 'n/a'));
+    L.push('Safari drawing mode: ' + (typeof PAINT_MODE !== 'undefined' && PAINT_MODE ? 'on' : 'off'));
     L.push('This tab visible: ' + (document.visibilityState === 'visible' ? 'yes' : 'NO (browsers pause video in background tabs)'));
     try { L.push('Connection: ' + (r && r.engine && r.engine.pcManager ? (r.engine.pcManager.subscriber && r.engine.pcManager.subscriber.getConnectionState ? r.engine.pcManager.subscriber.getConnectionState() : 'up') : 'n/a')); } catch {}
     L.push('Device: ' + navigator.userAgent);

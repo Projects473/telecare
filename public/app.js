@@ -1904,6 +1904,7 @@ async function attachStream(sel, stream, call) {
       const self = sel === '#selfVid';
       v.muted = true;   // muted video may always autoplay; sound is turned on right after for the other person
       try { await v.play(); } catch {}
+      paintToCanvas(v);
       if (!self) {
         v.muted = false;
         try { await v.play(); hideSoundBtn(); } catch { v.muted = true; v.play().catch(() => {}); showSoundBtn(v); }
@@ -1912,6 +1913,30 @@ async function attachStream(sel, stream, call) {
     }
     await new Promise(r => setTimeout(r, 100));
   }
+}
+/* Safari on some Macs plays a camera video but never draws it on screen (Firefox and Chrome do).
+   On Safari, each video is copied frame by frame onto a canvas that sits in its place; the video itself stays invisible underneath. */
+const IS_SAFARI = /^((?!chrome|chromium|crios|fxios|edg|android).)*safari/i.test(navigator.userAgent);
+const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);   // every iPhone browser uses Safari's engine
+let PAINT_MODE = IS_SAFARI || IS_IOS;
+try { const q = localStorage.getItem('tc_paint'); if (q === 'on') PAINT_MODE = true; if (q === 'off') PAINT_MODE = false; } catch {}
+function paintToCanvas(v) {
+  if (!PAINT_MODE || !v || v._paint) return;
+  const c = document.createElement('canvas');
+  c.className = v.className + ' vpaint'; c.dataset.for = v.id || ''; c.setAttribute('aria-hidden', 'true');
+  v.after(c); v.classList.add('vsrc'); v._paint = c;
+  const ctx = c.getContext('2d');
+  const step = () => {
+    if (!v.isConnected) { c.remove(); return; }
+    c.hidden = v.hidden; c.classList.toggle('off', v.classList.contains('off'));
+    if (!v.hidden && v.videoWidth) {
+      if (c.width !== v.videoWidth || c.height !== v.videoHeight) { c.width = v.videoWidth; c.height = v.videoHeight; }
+      try { ctx.drawImage(v, 0, 0, c.width, c.height); } catch {}
+      if (v.paused) v.play().catch(() => {});
+    }
+    if (v.requestVideoFrameCallback && !v.paused) v.requestVideoFrameCallback(step); else requestAnimationFrame(step);
+  };
+  step();
 }
 function showSoundBtn(v) {
   const st = $('.stage'); if (!st || $('#soundBtn')) return;
@@ -2050,7 +2075,7 @@ async function startLiveKit(a) {
     call.remote.addTrack(track.mediaStreamTrack);
     showRemote(true);
     /* LiveKit's own attach() handles Safari and iPhone playback rules; sound plays through its own hidden element */
-    if (track.kind === 'video') { const rv = $('#remoteVid'); if (rv) { rv.muted = true; rv.setAttribute('playsinline', ''); track.attach(rv); rv.play().catch(() => {}); } }
+    if (track.kind === 'video') { const rv = $('#remoteVid'); if (rv) { rv.muted = true; rv.setAttribute('playsinline', ''); track.attach(rv); rv.play().catch(() => {}); paintToCanvas(rv); } }
     else {
       const el = track.attach(); el.id = 'remoteAud'; el.hidden = true; ($('.stage') || document.body).append(el);
       el.play().then(hideSoundBtn).catch(() => showSoundBtn(el));

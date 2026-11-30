@@ -641,3 +641,13 @@ a.who:hover{background:var(--surface-2);color:var(--fg)}
 .stage #remoteVid{position:absolute;inset:0;width:100%;height:100%;display:block;object-fit:contain;background:#000;z-index:1;transform:translateZ(0)}
 .stage #remoteVid[hidden]{display:none}
 .stage .selfvid{z-index:2;transform:translateZ(0) scaleX(-1)}
+/* v5.16: Safari drawing mode. The canvas copy takes the video's place; the video keeps playing invisibly underneath */
+video.vsrc{opacity:0!important}
+canvas.vpaint{display:block;object-fit:cover;background:#06201d}
+canvas.vpaint[hidden]{display:none}
+.stage canvas.vpaint[data-for="remoteVid"]{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;z-index:1}
+.stage canvas.selfvid{position:absolute;right:12px;bottom:12px;width:160px;max-width:34%;aspect-ratio:4/3;height:auto;border-radius:10px;border:2px solid rgba(255,255,255,.3);object-fit:cover;z-index:2;transform:scaleX(-1)}
+.stage canvas.selfvid.off{opacity:.35}
+.stage video.vsrc.selfvid{pointer-events:none}
+canvas.vpaint[data-for="ccPrev"]{width:100%;max-height:240px;border-radius:12px;margin-bottom:10px}
+video.vsrc#ccPrev{position:absolute;width:1px;height:1px;pointer-events:none}
