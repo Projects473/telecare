@@ -84,13 +84,14 @@ function limiter(max, windowMs) {
 
 /* ---------------- HTTP security headers (164.312(e) transmission security) ---------------- */
 let videoOrigin = () => null;   // set by server.js when Daily video is on, so its call window may load and use the camera
-function setVideoOrigin(fn) { videoOrigin = fn; }
+let videoConnect = () => [];
+function setVideoOrigin(fn, connect) { videoOrigin = fn; if (connect) videoConnect = connect; }
 function headers(req, res, next) {
   const vo = videoOrigin();
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com", "img-src 'self' data: blob:", "media-src 'self' blob: mediastream:",
-    "connect-src 'self' ws: wss:", "frame-ancestors 'none'", "frame-src " + (vo ? vo : "'none'"), "base-uri 'self'", "form-action 'self'", "object-src 'none'", "worker-src 'self'"
+    "connect-src 'self' ws: wss: " + videoConnect().filter(x => /^https?:/.test(x)).join(' '), "frame-ancestors 'none'", "frame-src " + (vo ? vo : "'none'"), "base-uri 'self'", "form-action 'self'", "object-src 'none'", "worker-src 'self'"
   ].join('; '));
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');

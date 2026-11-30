@@ -32,6 +32,12 @@ services:
         sync: false
       - key: MAIL_FROM
         sync: false           # e.g. Telecare Grenada <no-reply@yourdomain.gd>
+      - key: LIVEKIT_URL
+        sync: false           # LiveKit Cloud video (free plan, no card): wss://YOUR-PROJECT.livekit.cloud
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
       - key: DAILY_API_KEY
         sync: false           # Daily (daily.co) video visits. When set, Daily runs the video; Telecare's own video is the fallback
       - key: TURN_CREDENTIALS_URL

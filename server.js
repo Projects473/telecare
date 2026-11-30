@@ -30,7 +30,7 @@ const SEC = require('./security');
 const mailer = require('./mailer');
 const SAMPLE = require('./sample')(db);
 const VIDEO = require('./video');
-SEC.setVideoOrigin(VIDEO.origin);
+SEC.setVideoOrigin(VIDEO.origin, VIDEO.connect);
 
 const PORT = process.env.PORT || 4000;
 const PROD = process.env.NODE_ENV === 'production';
@@ -802,7 +802,7 @@ app.get('/api/meta', auth, async (req, res) => {
   const out = { em: REF.EM_CODES, icd: REF.ICD10, pharmacies: pharmacyNames(), insurers: REF.INSURERS, coveragePct: REF.COVERAGE_PCT,
     labs: Object.entries(REF.LAB_TESTS).map(([key, t]) => ({ key, name: t.name })), idleMs: IDLE_MS, emailConfigured: mailer.configured,
     clinicians: (u.role === 'patient' ? bookableClinicians(u) : (u.role === 'clinician' || u.role === 'admin') ? clinicianIdsOf(u.practiceId).map(id => db.get('users', id)) : []).map(brief),
-    docCategories: u.role === 'patient' ? PATIENT_DOC_CATS : VERIFY_DOC_CATS, iceServers: VIDEO.enabled ? [] : await iceServers(), videoProvider: VIDEO.enabled ? 'daily' : 'webrtc' };
+    docCategories: u.role === 'patient' ? PATIENT_DOC_CATS : VERIFY_DOC_CATS, iceServers: VIDEO.enabled ? [] : await iceServers(), videoProvider: VIDEO.provider };
   if (u.role === 'clinician') { out.directory = db.filter('users', x => x.role === 'clinician' && x.id !== u.id && activeUser(x)).map(brief); out.fees = feesOf(u); }
   if (u.role === 'patient') { out.primaryClinicianId = u.primaryClinicianId; out.careTeamIds = [...careTeam(u)];
     out.careGrants = activeGrants(u.id).filter(g => g.type !== 'share').map(g => ({ id: g.id, clinicianId: g.clinicianId, type: g.type, createdAt: g.createdAt })); }

@@ -2,7 +2,7 @@
 
 A telemedicine platform in the style of Epic MyChart (patients) and athenahealth (doctors and
 practices), with a shared e-prescription network for pharmacies and an owner console for the
-platform operator. Node.js and Express, PostgreSQL or a local file for storage, video visits through Daily (or built-in WebRTC).
+platform operator. Node.js and Express, PostgreSQL or a local file for storage, video visits through LiveKit or Daily (or built-in WebRTC).
 
 ## Who uses it
 
@@ -61,6 +61,7 @@ To reset to the demo data, stop the server and delete the `data/` folder.
 | `OWNER_EMAIL`, `OWNER_NAME` | recommended | Creates the real owner account on first start and emails (or logs) a one-time link to set its password |
 | `BREVO_API_KEY`, `MAIL_FROM` | for email (free plan) | Brevo's email API. Use this on Render's free plan, which blocks outgoing SMTP. `MAIL_FROM` must be a sender verified in Brevo, e.g. `Telecare Grenada <gregghosten@gmail.com>` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | for email (paid hosting) | Any SMTP provider: Google Workspace (app password), Microsoft 365, Zoho, Brevo, Resend, Postmark, Mailgun. Port 587 (STARTTLS) or 465. `MAIL_FROM` e.g. `Telecare Grenada <no-reply@yourdomain.gd>` |
+| `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | recommended for video | LiveKit Cloud (free Build plan, no card, 5,000 minutes a month). From cloud.livekit.io → your project → Settings → API keys. Telecare keeps its own call screen and LiveKit carries the video, relaying it on mobile data and strict networks. Each visit is its own room and only that visit's patient and doctor get a 3-hour pass. Takes priority over Daily |
 | `DAILY_API_KEY` | recommended for video | Daily (daily.co) video visits. Each appointment gets its own private room, only that visit's patient and doctor can enter, and rooms expire 3 hours after opening. Without it, Telecare's own WebRTC video is used. For real patients, Daily's HIPAA add-on (BAA) is required |
 | `TURN_CREDENTIALS_URL` | for video on mobile data | A Metered TURN credentials URL, `https://YOURAPP.metered.live/api/v1/turn/credentials?apiKey=KEY` (free account, 20 GB a month). Lets calls connect when either side is on mobile data or a strict network |
 | `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` | optional | Any fixed TURN server instead. For real patients, use a relay under a BAA |
@@ -102,7 +103,7 @@ Keep the connection string secret: only in Render, never in GitHub or chat.
 telecare-platform/
 ├── server.js       API, access control, verification, notifications, files, WebSockets, video signalling
 ├── mailer.js       privacy-safe email (Brevo API or SMTP)
-├── video.js        Daily video rooms and meeting tokens
+├── video.js        video providers: LiveKit access passes, Daily rooms and tokens
 ├── security.js     passwords, two-step verification, rate limits, security headers
 ├── db.js           storage (PostgreSQL or file), encryption at rest, encrypted file store, audit hash chain
 ├── seed.js         fictional demo data

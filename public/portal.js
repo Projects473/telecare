@@ -781,6 +781,20 @@ async function callReport() {
   const sv = $('#selfVid'), rv = $('#remoteVid');
   L.push('Telecare call report ' + new Date().toISOString());
   if (!c) { L.push('No call in progress on this page'); return L; }
+  if (c.lk) {
+    const r = c.room, me = r && r.localParticipant;
+    const pubs = me ? [...me.trackPublications.values()] : [];
+    L.push('Video provider: LiveKit');
+    L.push('Signed in as: ' + S.user.name + ' (' + ({ clinician: 'doctor', patient: 'patient' }[S.user.role] || S.user.role) + '), appointment ' + c.id.slice(-6));
+    L.push('Joined the call: ' + (c.state === 'connected' ? 'yes' : c.state));
+    L.push('Other person in the call: ' + (c.others ? 'yes' : 'NO, they have not joined yet'));
+    L.push('My camera: ' + (c.mediaError ? c.mediaError : c.local ? c.local.getVideoTracks().map(t => t.readyState + (t.enabled ? '' : ', turned off') + (t.muted ? ', paused by the device' : '')).join(' ') || 'no camera (sound only)' : 'not started'));
+    L.push('Sending: ' + (pubs.map(p => p.kind).join(' and ') || 'nothing'));
+    L.push('Receiving: ' + (c.remote ? c.remote.getTracks().map(t => t.kind + (t.muted ? ' (no data yet)' : '')).join(' and ') : 'nothing'));
+    try { L.push('Connection: ' + (r && r.engine && r.engine.pcManager ? (r.engine.pcManager.subscriber && r.engine.pcManager.subscriber.getConnectionState ? r.engine.pcManager.subscriber.getConnectionState() : 'up') : 'n/a')); } catch {}
+    L.push('Device: ' + navigator.userAgent);
+    return L;
+  }
   if (c.daily) {
     L.push('Video provider: Daily');
     L.push('Signed in as: ' + S.user.name + ' (' + ({ clinician: 'doctor', patient: 'patient' }[S.user.role] || S.user.role) + '), appointment ' + c.id.slice(-6));

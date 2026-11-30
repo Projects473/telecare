@@ -1879,7 +1879,8 @@ async function callPage(aid) {
   if (S.meta && S.meta.videoProvider === 'daily') ctrl.append(end, help); else ctrl.append(mic, cam, end, help);
   grid.querySelector('#cForm').onsubmit = e => { e.preventDefault(); const i = grid.querySelector('#cIn'); const t = i.value.trim(); if (!t) return; addChat('You', t, true); wsSend({ type: 'chat', body: t }); i.value = ''; };
   const page = wrap(head, grid);
-  S.onMount = () => (S.meta && S.meta.videoProvider === 'daily' ? startDaily(a) : startCall(a));
+  const vp = S.meta && S.meta.videoProvider;
+  S.onMount = () => (vp === 'daily' ? startDaily(a) : vp === 'livekit' ? startLiveKit(a) : startCall(a));
   S.lastActive = Date.now();
   try { const { messages } = await api('/appointments/' + aid + '/callmessages'); setTimeout(() => messages.forEach(m => addChat(m.fromName, m.body, m.fromId === S.user.id)), 0); } catch {}
   return page;
@@ -2000,6 +2001,73 @@ async function startCall(a) {
   };
   if (S.ws && S.ws.readyState === 1) wsSend({ type: 'join', appointmentId: a.id });   // otherwise ws.onopen joins
 }
+/* LiveKit video: Telecare's own call screen; LiveKit's servers carry the audio and video (and relay it on strict networks) */
+let lkLoading = null;
+function loadLiveKit() {
+  if (window.LivekitClient) return Promise.resolve(window.LivekitClient);
+  return lkLoading || (lkLoading = new Promise((ok, fail) => {
+    const sc = document.createElement('script'); sc.src = '/vendor/livekit-client.umd.js';
+    sc.onload = () => ok(window.LivekitClient); sc.onerror = () => { lkLoading = null; fail(new Error('Could not load the video library. Check your connection and reload.')); };
+    document.head.append(sc);
+  }));
+}
+async function startLiveKit(a) {
+  cleanupCall();
+  const call = S.call = { id: a.id, lk: true, room: null, local: null, remote: null, state: 'starting', others: 0, onSignal: null };
+  call.onSignal = m => {
+    if (m.type === 'chat') addChat(m.fromName, m.body, false);
+    else if (m.type === 'hangup') toast('The other person ended the visit');
+    else if (m.type === 'join_denied') { call.denied = m.reason; toast(m.reason, true); }
+    else if (m.type === 'replaced') toast('You opened this visit in another window, so this one was disconnected.', true);
+  };
+  if (S.ws && S.ws.readyState === 1) wsSend({ type: 'join', appointmentId: a.id });   // chat
+  try {
+    call.local = await getMedia();
+    if (S.call !== call) { call.local.getTracks().forEach(t => t.stop()); return; }
+    await attachStream('#selfVid', call.local, call);
+    const vt = call.local.getVideoTracks()[0];
+    if (vt) vt.onended = () => { if (S.call === call) { setCallStatus('Your camera stopped'); toast('Your camera stopped. Tap Video help, then Restart my camera.', true); } };
+  } catch (e) {
+    const msg = e && e.name === 'NotSupported' ? 'This browser cannot make video calls. Use Chrome, Safari or Edge.' : mediaError(e);
+    toast(msg + ' You can still see and hear the other person, and chat works.', true); call.mediaError = msg;
+  }
+  setCallStatus('Connecting video…');
+  let LK, info;
+  try { [LK, info] = await Promise.all([loadLiveKit(), api('/appointments/' + a.id + '/video', { method: 'POST' })]); }
+  catch (e) { call.state = 'error: ' + e.message; setCallStatus('Video could not start'); toast(e.message, true); return; }
+  if (S.call !== call) return;
+  const room = call.room = new LK.Room({ adaptiveStream: true, dynacast: true });
+  const others = () => room.remoteParticipants.size;
+  const showRemote = on => {
+    const rv = $('#remoteVid'), ph = $('#cPh');
+    if (rv) rv.hidden = !on; if (ph) ph.hidden = on;
+    setCallStatus(on ? 'Connected' : 'Waiting for the other person to join…', on);
+  };
+  const addTrack = track => {
+    if (S.call !== call || !track || !track.mediaStreamTrack) return;
+    if (!call.remote) call.remote = new MediaStream();
+    call.remote.getTracks().filter(t => t.kind === track.mediaStreamTrack.kind).forEach(t => call.remote.removeTrack(t));
+    call.remote.addTrack(track.mediaStreamTrack);
+    showRemote(true); attachStream('#remoteVid', call.remote, call);
+  };
+  room.on(LK.RoomEvent.TrackSubscribed, track => addTrack(track));
+  room.on(LK.RoomEvent.TrackUnsubscribed, track => { if (call.remote && track.mediaStreamTrack) call.remote.removeTrack(track.mediaStreamTrack); });
+  room.on(LK.RoomEvent.ParticipantConnected, () => { call.others = others(); });
+  room.on(LK.RoomEvent.ParticipantDisconnected, () => { call.others = others(); if (!call.others) { call.remote = null; showRemote(false); } });
+  room.on(LK.RoomEvent.Reconnecting, () => { call.state = 'reconnecting'; setCallStatus('Reconnecting…'); });
+  room.on(LK.RoomEvent.Reconnected, () => { call.state = 'connected'; showRemote(others() > 0); });
+  room.on(LK.RoomEvent.Disconnected, () => { if (S.call === call) { call.state = 'disconnected'; setCallStatus('Video disconnected. Tap Video help, then Restart my camera.'); } });
+  try {
+    await room.connect(info.url, info.token);
+    if (S.call !== call) { room.disconnect(); return; }
+    call.state = 'connected'; call.others = others();
+    if (call.local) for (const t of call.local.getTracks()) await room.localParticipant.publishTrack(t, { source: t.kind === 'video' ? LK.Track.Source.Camera : LK.Track.Source.Microphone });
+    room.remoteParticipants.forEach(p => p.trackPublications.forEach(pub => { if (pub.track) addTrack(pub.track); }));
+    if (!others()) showRemote(false);
+  } catch (e) {
+    call.state = 'error: ' + (e && e.message); setCallStatus('Video could not connect. Try Wi-Fi, or keep using the chat.');
+  }
+}
 /* Daily video: its call window sits in the stage; Telecare keeps the chat, notes and controls around it */
 async function startDaily(a) {
   cleanupCall();
@@ -2030,6 +2098,7 @@ function cleanupCall() {
   const c = S.call; if (!c) return;
   S.call = null;
   if (c.frame) { try { c.frame.src = 'about:blank'; c.frame.remove(); } catch {} }
+  if (c.room) { try { c.room.disconnect(); } catch {} }
   wsSend({ type: 'leave' });
   if (c.timer) clearInterval(c.timer);
   try { if (c.pc) c.pc.close(); } catch {}
