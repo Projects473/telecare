@@ -63,6 +63,7 @@ To reset to the demo data, stop the server and delete the `data/` folder.
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | for email (paid hosting) | Any SMTP provider: Google Workspace (app password), Microsoft 365, Zoho, Brevo, Resend, Postmark, Mailgun. Port 587 (STARTTLS) or 465. `MAIL_FROM` e.g. `Telecare Grenada <no-reply@yourdomain.gd>` |
 | `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` | for video on mobile data | A TURN relay so video connects when either side is on a mobile network or strict Wi-Fi (e.g. Metered, Twilio, Cloudflare Calls). `TURN_URL` can list several, comma-separated |
 | `REQUIRE_CERTIFICATES` | at launch | `true` makes the council or pharmacy registration number and certificate upload required. Leave unset during the beta (they are optional) |
+| `SAMPLE_DATA` | optional | Beta: new patients, and doctors and pharmacies when approved, get made-up sample data so their dashboards are not empty (existing empty accounts get it once at startup). Set to `false` to turn off |
 | `REQUIRE_MFA` | optional | `off`, `staff` or `all`. Use `staff` for any pilot |
 | `PUBLIC_URL` | optional | Your public address, used in email links. Render's address is used automatically |
 | `SESSION_IDLE_MINUTES` | optional | Automatic sign-out (default 15) |
