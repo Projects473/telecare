@@ -786,6 +786,9 @@ async function callReport() {
   L.push('My microphone: ' + (lt.find(t => t.kind === 'audio') ? lt.find(t => t.kind === 'audio').readyState : 'NOT STARTED'));
   L.push('My picture on screen: ' + (sv ? sv.videoWidth + 'x' + sv.videoHeight + (sv.paused ? ' (paused)' : '') : 'no element'));
   L.push('Live connection to Telecare: ' + (S.ws ? ['connecting', 'open', 'closing', 'closed'][S.ws.readyState] : 'none'));
+  L.push('Signed in as: ' + S.user.name + ' (' + ({ clinician: 'doctor', patient: 'patient' }[S.user.role] || S.user.role) + '), appointment ' + c.id.slice(-6));
+  L.push('Joined the call: ' + (c.denied ? 'NO, ' + c.denied : c.joined ? 'yes' : 'not confirmed'));
+  L.push('Other person in the call: ' + (c.others ? 'yes' : 'NO, they have not joined this appointment\'s call'));
   const pc = c.pc;
   if (pc) {
     L.push('Call: signalling ' + pc.signalingState + ', connection ' + pc.connectionState + ', network ' + pc.iceConnectionState);

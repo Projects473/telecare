@@ -70,6 +70,8 @@ async function iceServers() {
   return [STUN];
 }
 
+/* BUILD changes whenever the app's files change; open pages compare it and reload themselves onto the new version */
+const BUILD = (() => { const h = require('crypto').createHash('sha1'); for (const f of ['app.js', 'portal.js', 'styles.css', 'index.html']) { try { h.update(require('fs').readFileSync(path.join(__dirname, 'public', f))); } catch {} } return h.digest('hex').slice(0, 10); })();
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -344,7 +346,7 @@ const DESK_DOC_CATS = ['Insurance card (front)', 'Insurance card (back)', 'Gover
 /* ======================================================================
    AUTHENTICATION
    ====================================================================== */
-app.get('/api/health', (req, res) => res.json({ ok: true, storage: db.mode, encryptedAtRest: db.encrypted, email: mailer.configured ? 'configured' : 'not configured' }));
+app.get('/api/health', (req, res) => res.json({ ok: true, build: BUILD, storage: db.mode, encryptedAtRest: db.encrypted, email: mailer.configured ? 'configured' : 'not configured' }));
 app.get('/api/directory', (req, res) => {
   res.json({ clinicians: db.filter('users', u => u.role === 'clinician' && activeUser(u)).map(u => ({ id: u.id, name: u.name, specialty: u.specialty, practiceName: practiceName(u.practiceId), consultFee: consultFee(u) })),
     insurers: REF.INSURERS, policy: 'At least 12 characters, with a letter and a number', emailConfigured: mailer.configured, requireCertificates: REQUIRE_CERTS });
@@ -1502,7 +1504,7 @@ app.get('/api/activity', auth, only('clinician', 'admin', 'pharmacist', 'owner')
    static frontend + error handling
    ====================================================================== */
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
-app.use(express.static(path.join(__dirname, 'public'), { index: 'index.html' }));
+app.use(express.static(path.join(__dirname, 'public'), { index: 'index.html', setHeaders: (res, f) => { if (/\.(js|css|html|webmanifest)$/.test(f)) res.setHeader('Cache-Control', 'no-cache'); } }));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 app.use((err, req, res, next) => {
   if (err && err.type === 'entity.too.large') return res.status(413).json({ error: 'That file is too large (documents up to 8 MB, photos up to 2 MB)' });
@@ -1529,18 +1531,24 @@ wss.on('connection', (ws, req) => {
   ws.on('pong', () => { ws.isAlive = true; });
   if (!sockets.has(user.id)) sockets.set(user.id, new Set());
   sockets.get(user.id).add(ws);
-  ws.send(JSON.stringify({ type: 'hello' }));
+  ws.send(JSON.stringify({ type: 'hello', build: BUILD }));
   ws.on('message', raw => {
     if (!db.get('sessions', ws.sid)) { ws.close(4001, 'signed out'); return; }
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (m.type === 'join') {
       const a = db.get('appointments', m.appointmentId);
-      if (!a || !((user.role === 'patient' && a.patientId === user.id) || (user.role === 'clinician' && a.clinicianId === user.id))) return;
+      if (!a || !((user.role === 'patient' && a.patientId === user.id) || (user.role === 'clinician' && a.clinicianId === user.id))) {
+        ws.send(JSON.stringify({ type: 'join_denied', reason: !a ? 'This appointment was not found.' : 'Only this appointment\'s patient and doctor can join its video call. You are signed in as ' + user.name + '.' }));
+        return;
+      }
       leaveRoom(ws);
-      ws.room = a.id;
       if (!rooms.has(a.id)) rooms.set(a.id, new Set());
-      rooms.get(a.id).add(ws);
-      for (const peer of rooms.get(a.id)) if (peer !== ws && peer.readyState === 1) peer.send(JSON.stringify({ type: 'peer_joined', role: user.role, name: user.name }));
+      const room = rooms.get(a.id);
+      for (const old of [...room]) if (old.uid === user.id) { room.delete(old); old.room = null; try { old.send(JSON.stringify({ type: 'replaced' })); } catch {} }   // one window per person
+      ws.room = a.id; room.add(ws);
+      const others = [...room].filter(p => p !== ws && p.readyState === 1);
+      ws.send(JSON.stringify({ type: 'joined', others: others.length }));
+      for (const peer of others) peer.send(JSON.stringify({ type: 'peer_joined', role: user.role, name: user.name }));
       return;
     }
     if (m.type === 'leave') { leaveRoom(ws); return; }

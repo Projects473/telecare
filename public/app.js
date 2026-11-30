@@ -438,12 +438,22 @@ function connectWS() {
   S.ws = ws;
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
-    if (['peer_joined', 'offer', 'answer', 'ice', 'chat', 'hangup', 'peer_left'].includes(m.type)) { if (S.call && S.call.onSignal) S.call.onSignal(m); return; }
+    if (['peer_joined', 'offer', 'answer', 'ice', 'chat', 'hangup', 'peer_left', 'joined', 'join_denied', 'replaced'].includes(m.type)) { if (S.call && S.call.onSignal) S.call.onSignal(m); return; }
     if (m.type === 'refresh') { if (m.toast) toast(m.toast); softRefresh(); }
+    if (m.type === 'hello' && m.build) newVersionCheck(m.build);
   };
   ws.onopen = () => { if (S.call && S.ws === ws) wsSend({ type: 'join', appointmentId: S.call.id }); };   // rejoin a call after a dropped connection
   ws.onclose = () => { if (S.user && S.ws === ws) setTimeout(() => { if (S.user) connectWS(); }, 2500); };
 }
+/* reload onto a new version as soon as it is live (never in the middle of a call) */
+function newVersionCheck(build) {
+  if (!S.build) { S.build = build; return; }
+  if (build === S.build) return;
+  S.newBuild = build;
+  const go2 = () => { if (S.call) { setTimeout(go2, 5000); return; } toast('Updating Telecare to the latest version…'); setTimeout(() => location.reload(), 1200); };
+  go2();
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.user) fetch('/api/health', { cache: 'no-store' }).then(r => r.json()).then(h => h.build && newVersionCheck(h.build)).catch(() => {}); });
 const wsSend = m => { try { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(m)); } catch {} };
 
 /* ======================= shared pieces ======================= */
@@ -1887,7 +1897,9 @@ async function attachStream(sel, stream, call) {
     if (call && S.call !== call) return;
     const v = $(sel);
     if (v && v.isConnected) {
+      v.setAttribute('playsinline', ''); v.setAttribute('webkit-playsinline', ''); v.playsInline = true; v.autoplay = true;
       if (v.srcObject !== stream) v.srcObject = stream;
+      if (!v._kick) { v._kick = true; ['loadedmetadata', 'canplay', 'resize'].forEach(ev => v.addEventListener(ev, () => { if (v.paused) v.play().catch(() => {}); })); }
       const self = sel === '#selfVid';
       v.muted = true;   // muted video may always autoplay; sound is turned on right after for the other person
       try { await v.play(); } catch {}
@@ -1974,13 +1986,16 @@ async function startCall(a) {
   let pending = [];
   call.onSignal = async m => {
     try {
-      if (m.type === 'peer_joined') { const pc = newPc(); pending = []; const o = await pc.createOffer(); await pc.setLocalDescription(o); wsSend({ type: 'offer', sdp: o }); setCallStatus('Connecting to ' + m.name + '…'); }
+      if (m.type === 'peer_joined') { call.others = (call.others || 0) + 1; const pc = newPc(); pending = []; const o = await pc.createOffer(); await pc.setLocalDescription(o); wsSend({ type: 'offer', sdp: o }); setCallStatus('Connecting to ' + m.name + '…'); }
       else if (m.type === 'offer') { const pc = newPc(); pending = []; await pc.setRemoteDescription(m.sdp); const ans = await pc.createAnswer(); await pc.setLocalDescription(ans); wsSend({ type: 'answer', sdp: ans });
         for (const c of pending.splice(0)) { try { await pc.addIceCandidate(c); } catch {} } }
       else if (m.type === 'answer') { const pc = call.pc; if (pc.signalingState === 'have-local-offer') { await pc.setRemoteDescription(m.sdp); for (const c of pending.splice(0)) { try { await pc.addIceCandidate(c); } catch {} } } }
       else if (m.type === 'ice') { const pc = call.pc; if (!pc.remoteDescription) pending.push(m.candidate); else { try { await pc.addIceCandidate(m.candidate); } catch {} } }
+      else if (m.type === 'joined') { call.joined = true; call.others = m.others; if (!m.others) setCallStatus('Waiting for the other person to join…'); }
+      else if (m.type === 'join_denied') { call.joined = false; call.denied = m.reason; setCallStatus('Cannot join this call'); toast(m.reason, true); }
+      else if (m.type === 'replaced') { call.joined = false; setCallStatus('This call is open in another window'); toast('You opened this call in another window or device, so this one was disconnected.', true); try { call.pc.close(); } catch {} }
       else if (m.type === 'chat') addChat(m.fromName, m.body, false);
-      else if (m.type === 'peer_left' || m.type === 'hangup') { setCallStatus(m.type === 'hangup' ? 'The other person ended the visit' : 'The other person left. Waiting for them to rejoin…'); const rv = $('#remoteVid'); if (rv) rv.hidden = true; const ph = $('#cPh'); if (ph) ph.hidden = false; hideSoundBtn(); if (call.timer) { clearInterval(call.timer); call.timer = null; } newPc(); }
+      else if (m.type === 'peer_left' || m.type === 'hangup') { call.others = Math.max(0, (call.others || 1) - 1); setCallStatus(m.type === 'hangup' ? 'The other person ended the visit' : 'The other person left. Waiting for them to rejoin…'); const rv = $('#remoteVid'); if (rv) rv.hidden = true; const ph = $('#cPh'); if (ph) ph.hidden = false; hideSoundBtn(); if (call.timer) { clearInterval(call.timer); call.timer = null; } newPc(); }
     } catch (e) { console.warn('call signalling', e && e.message); }
   };
   if (S.ws && S.ws.readyState === 1) wsSend({ type: 'join', appointmentId: a.id });   // otherwise ws.onopen joins
