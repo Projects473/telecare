@@ -36,5 +36,7 @@ services:
         sync: false
       - key: TURN_CREDENTIAL
         sync: false
+      - key: REQUIRE_CERTIFICATES
+        value: "false"        # beta: certificates optional. Set to "true" before launch
       - key: REQUIRE_MFA
         value: "off"          # set to "staff" (or "all") for any pilot with real users

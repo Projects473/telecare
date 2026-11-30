@@ -155,15 +155,17 @@ function renderAuth() {
     }
     if (mode === 'register' && role === 'clinician') {
       form.append(h(`<div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="a_prac">Practice name</label><input id="a_prac" type="text" placeholder="e.g. Noel Family Clinic"></div><div class="field" style="margin:0"><label for="a_spec">Specialty</label><input id="a_spec" type="text" placeholder="e.g. Family Medicine"></div></div>`));
-      form.append(h(`<div class="field"><label for="a_lic">Medical and Dental Council registration number</label><input id="a_lic" type="text" autocomplete="off" placeholder="e.g. GMDC-2026-077"></div>`));
-      form.append(h(fileField('a_file', 'Medical practice certificate')));
+      const opt = directory.requireCertificates ? '' : ' (optional during the beta)';
+      form.append(h(`<div class="field"><label for="a_lic">Medical and Dental Council registration number${opt}</label><input id="a_lic" type="text" autocomplete="off" placeholder="e.g. GMDC-2026-077"></div>`));
+      form.append(h(fileField('a_file', 'Medical practice certificate' + opt)));
       getFile = bindFileField(form, 'a_file');
-      form.append(h(`<p class="small muted" style="margin-top:10px">${ic('badge', 12)} We check your certificate with the Grenada Medical and Dental Council. You can sign in and upload more documents while you wait, and we will email you when your account is approved.</p>`));
+      form.append(h(`<p class="small muted" style="margin-top:10px">${ic('badge', 12)} ${directory.requireCertificates ? 'We check your certificate with the Grenada Medical and Dental Council.' : 'During the beta you do not need to attach a certificate. Your account is reviewed by the Telecare team.'} We will email you when your account is approved.</p>`));
     }
     if (mode === 'register' && role === 'pharmacist') {
       form.append(h(`<div class="field"><label for="a_ph">Pharmacy name</label><input id="a_ph" type="text" placeholder="e.g. Carriacou Community Pharmacy"></div>`));
-      form.append(h(`<div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="a_reg">Pharmacy registration number</label><input id="a_reg" type="text" autocomplete="off" placeholder="e.g. PH-0101"></div><div class="field" style="margin:0"><label for="a_addr">Address</label><input id="a_addr" type="text" placeholder="Street, town, parish"></div></div>`));
-      form.append(h(fileField('a_file', 'Proof of pharmacy registration')));
+      const optP = directory.requireCertificates ? '' : ' (optional during the beta)';
+      form.append(h(`<div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="a_reg">Pharmacy registration number${optP}</label><input id="a_reg" type="text" autocomplete="off" placeholder="e.g. PH-0101"></div><div class="field" style="margin:0"><label for="a_addr">Address</label><input id="a_addr" type="text" placeholder="Street, town, parish"></div></div>`));
+      form.append(h(fileField('a_file', 'Proof of pharmacy registration' + optP)));
       getFile = bindFileField(form, 'a_file');
       form.append(h(`<p class="small muted" style="margin-top:10px">${ic('badge', 12)} Register as the pharmacy's manager. Once approved, you add the pharmacists who work at your pharmacy yourself.</p>`));
     }
@@ -174,7 +176,7 @@ function renderAuth() {
     form.onsubmit = async e => {
       e.preventDefault(); errBox.innerHTML = '';
       const file = getFile ? getFile() : null;
-      if (mode === 'register' && role !== 'patient' && !file) return errBox.append(errEl(role === 'clinician' ? 'Attach your medical practice certificate.' : 'Attach your proof of pharmacy registration.'));
+      if (mode === 'register' && role !== 'patient' && !file && directory.requireCertificates) return errBox.append(errEl(role === 'clinician' ? 'Attach your medical practice certificate.' : 'Attach your proof of pharmacy registration.'));
       if (file && file.size > 8 * 1024 * 1024) return errBox.append(errEl('That file is larger than 8 MB.'));
       submit.disabled = true;
       try {
@@ -233,14 +235,15 @@ async function verificationGate(cardEl, signOutBtn) {
     <h1 style="margin-top:6px">${rejected ? 'Your application needs attention' : 'Your application is being reviewed'}</h1>
     <p class="muted" style="margin-top:6px">${rejected ? 'We could not approve your application yet. Please read the note below, upload the right document and resubmit.'
       : isPh ? 'We are checking your pharmacy registration. You will get an email and a notification here as soon as it is approved, usually within 2 business days.'
-        : 'We are checking your certificate with the Grenada Medical and Dental Council. You will get an email and a notification here as soon as it is approved, usually within 2 business days.'}</p></div>`));
-  const steps = h(`<div class="vsteps"><div class="vs done"><span>${ic('check', 13)}</span>Account created</div><div class="vs ${v.documents.length ? 'done' : 'on'}"><span>${v.documents.length ? ic('check', 13) : '2'}</span>Certificate uploaded</div><div class="vs ${rejected ? 'bad' : v.documents.length ? 'on' : ''}"><span>${rejected ? ic('x', 13) : '3'}</span>${rejected ? 'Changes requested' : 'Verification'}</div><div class="vs"><span>4</span>Access granted</div></div>`);
+        : 'We are checking your certificate with the Grenada Medical and Dental Council. You will get an email and a notification here as soon as it is approved, usually within 2 business days.'}</p>
+    ${!v.requireCertificates && !rejected ? '<p class="small muted" style="margin-top:6px">During the beta, certificates are optional. You can upload one below if you like, but you do not have to.</p>' : ''}</div>`));
+  const steps = h(`<div class="vsteps"><div class="vs done"><span>${ic('check', 13)}</span>Account created</div><div class="vs ${v.documents.length || !v.requireCertificates ? 'done' : 'on'}"><span>${v.documents.length || !v.requireCertificates ? ic('check', 13) : '2'}</span>${v.documents.length || v.requireCertificates ? 'Certificate uploaded' : 'Certificate (optional)'}</div><div class="vs ${rejected ? 'bad' : v.documents.length || !v.requireCertificates ? 'on' : ''}"><span>${rejected ? ic('x', 13) : '3'}</span>${rejected ? 'Changes requested' : 'Verification'}</div><div class="vs"><span>4</span>Access granted</div></div>`);
   cardEl.append(steps);
   if (rejected && v.org.reviewNote) cardEl.append(h(`<div class="callout crit" style="margin-top:14px">${ic('alert', 18)}<div><b>Note from the reviewer</b><br>${esc(v.org.reviewNote)}</div></div>`));
   cardEl.append(h(`<div class="kvbox" style="margin-top:14px"><div class="kv"><span>${isPh ? 'Pharmacy' : 'Practice'}</span><b>${esc(v.org.name)}</b></div><div class="kv"><span>${isPh ? 'Registration number' : 'Council registration'}</span><b>${esc((isPh ? v.org.regNumber : v.org.licenceNumber) || '-')}</b></div></div>`));
   const list = h('<div class="list" style="margin-top:10px"></div>');
   v.documents.forEach(d => list.append(docRow(d, { onDelete: async x => { await api('/documents/' + x.id, { method: 'DELETE' }); toast('Removed'); showGate('verification'); } })));
-  if (!v.documents.length) list.append(emptyState('No documents yet', 'Upload your ' + (isPh ? 'proof of pharmacy registration' : 'medical practice certificate') + ' to start the review.'));
+  if (!v.documents.length) list.append(emptyState('No documents yet', v.requireCertificates ? 'Upload your ' + (isPh ? 'proof of pharmacy registration' : 'medical practice certificate') + ' to start the review.' : 'Optional during the beta.'));
   cardEl.append(h(`<h3 style="margin-top:18px">Documents</h3>`), list);
   const up = h(`<form class="upform" novalidate><div class="field" style="margin:0"><label for="vg_cat">Document type</label><select id="vg_cat">${v.categories.filter(c => isPh ? !/^Medical/.test(c) : !/Pharmac/.test(c)).map(c => `<option>${esc(c)}</option>`).join('')}</select></div>${fileField('vg_file', 'File')}<div id="vg_err"></div><button class="btn btn-primary" type="submit">${ic('upload', 16)}Upload</button></form>`);
   const getF = bindFileField(up, 'vg_file');
@@ -618,15 +621,15 @@ function providerCard(p, { review } = {}) {
   c.querySelector('.av').replaceWith(avatarEl(p, 'lg'));
   const dl = c.querySelector('.docs');
   p.documents.forEach(d => dl.append(docRow(d)));
-  if (!p.documents.length) dl.append(h(`<div class="small muted">${ic('alert', 13)} No certificate uploaded yet.</div>`));
+  if (!p.documents.length) dl.append(h(`<div class="small muted">${ic('alert', 13)} No certificate uploaded (optional during the beta).</div>`));
   const acts = c.querySelector('.acts');
   const decide = async (action, title, text, label, kind, needReason) => {
-    const body = h(`<div><p class="muted">${text}</p>${action === 'approve' ? `<label class="check" style="margin-top:12px"><input type="checkbox" id="dc_chk"> I checked ${isDoc ? 'this certificate and registration number with the Grenada Medical and Dental Council' : 'this registration with the Grenada Pharmacy Council'}.</label>` : ''}
+    const body = h(`<div><p class="muted">${text}</p>${action === 'approve' && p.documents.length ? `<label class="check" style="margin-top:12px"><input type="checkbox" id="dc_chk"> I checked ${isDoc ? 'this certificate and registration number with the Grenada Medical and Dental Council' : 'this registration with the Grenada Pharmacy Council'}.</label>` : ''}
       ${needReason ? `<div class="field"><label for="dc_r">${action === 'reject' ? 'What the applicant needs to fix' : 'Reason'}</label><textarea id="dc_r" rows="3" placeholder="${action === 'reject' ? 'e.g. The certificate has expired. Please upload your current annual practising certificate.' : 'e.g. Registration lapsed on 1 November'}"></textarea></div>` : ''}
       <p class="small faint" style="margin-top:10px">${ic('mail', 12)} ${esc(p.name)} is notified in the app and by email. This decision is recorded in the audit log.</p><div id="dc_err"></div></div>`);
     modal({ title, body, actions: [{ label: 'Cancel' }, { label, kind, onClick: async b => {
       const err = b.querySelector('#dc_err'); err.innerHTML = '';
-      if (action === 'approve' && !b.querySelector('#dc_chk').checked) { err.append(h('<div class="err">Confirm that you verified the registration.</div>')); return false; }
+      if (action === 'approve' && b.querySelector('#dc_chk') && !b.querySelector('#dc_chk').checked) { err.append(h('<div class="err">Confirm that you verified the registration.</div>')); return false; }
       try { await api('/owner/providers/' + p.id + '/decision', { body: { action, reason: needReason ? val(b, '#dc_r') : '' } }); toast({ approve: 'Approved. Access granted and the applicant was emailed.', reject: 'Sent back to the applicant with your note.', suspend: 'Access revoked. Their staff were signed out.', reinstate: 'Access restored.' }[action]); refreshSummary(); render(); }
       catch (x) { err.append(h(`<div class="err">${esc(x.message)}</div>`)); return false; }
     } }] });

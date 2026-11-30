@@ -42,6 +42,8 @@ const BCRYPT_COST = 12;
 const DAY = 864e5;
 const COOKIE = 'tc_sid';
 const MAX_UPLOAD = 8 * 1024 * 1024, MAX_AVATAR = 2 * 1024 * 1024;
+/* Beta: certificates and registration numbers are optional. Set REQUIRE_CERTIFICATES=true before launch. */
+const REQUIRE_CERTS = process.env.REQUIRE_CERTIFICATES === 'true';
 /* Video relay: STUN finds a direct path; a TURN relay is needed when either side is on a mobile network or strict Wi-Fi.
    Set TURN_URL (comma-separated, e.g. turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443), TURN_USERNAME, TURN_CREDENTIAL. */
 const ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }]
@@ -323,7 +325,7 @@ const DESK_DOC_CATS = ['Insurance card (front)', 'Insurance card (back)', 'Gover
 app.get('/api/health', (req, res) => res.json({ ok: true, storage: db.mode, encryptedAtRest: db.encrypted, email: mailer.configured ? 'configured' : 'not configured' }));
 app.get('/api/directory', (req, res) => {
   res.json({ clinicians: db.filter('users', u => u.role === 'clinician' && activeUser(u)).map(u => ({ id: u.id, name: u.name, specialty: u.specialty, practiceName: practiceName(u.practiceId), consultFee: consultFee(u) })),
-    insurers: REF.INSURERS, policy: 'At least 12 characters, with a letter and a number', emailConfigured: mailer.configured });
+    insurers: REF.INSURERS, policy: 'At least 12 characters, with a letter and a number', emailConfigured: mailer.configured, requireCertificates: REQUIRE_CERTS });
 });
 
 const loginLimit = SEC.limiter(30, 15 * 6e4);
@@ -347,13 +349,13 @@ app.post('/api/register', async (req, res) => {
       insurer: REF.INSURERS.includes(b.insurer) ? b.insurer : 'Self-pay', address: '', primaryClinicianId: doc.id, conditions: [], allergies: [], meds: [], immunizations: [], vitals: [] });
   } else if (role === 'clinician') {
     const licence = str(b.licenceNumber, 40), practice = str(b.practiceName, 120);
-    if (!licence) return res.status(400).json({ error: 'Enter your Medical and Dental Council registration number' });
+    if (!licence && REQUIRE_CERTS) return res.status(400).json({ error: 'Enter your Medical and Dental Council registration number' });
     const pr = db.insert('practices', { id: db.id('pr'), name: practice || (name.replace(/^Dr\.?\s*/i, '') + ' Practice'), ownerId: user.id, status: 'pending', createdAt: now });
     Object.assign(user, { specialty: str(b.specialty, 80) || 'General Practice', credentials: str(b.credentials, 20) || 'MD', licenceNumber: licence, practiceId: pr.id, status: 'pending' });
   } else {
     const phName = str(b.pharmacyName, 120), reg = str(b.regNumber, 40);
     if (!phName) return res.status(400).json({ error: 'Enter the pharmacy name' });
-    if (!reg) return res.status(400).json({ error: 'Enter the pharmacy registration number' });
+    if (!reg && REQUIRE_CERTS) return res.status(400).json({ error: 'Enter the pharmacy registration number' });
     if (db.find('pharmacies', p => p.name.toLowerCase() === phName.toLowerCase() && p.status !== 'rejected')) return res.status(409).json({ error: 'That pharmacy is already registered. Ask its manager to invite you.' });
     const ph = db.insert('pharmacies', { id: db.id('ph'), name: phName, address: str(b.address, 200), regNumber: reg, ownerId: user.id, status: 'pending', createdAt: now });
     Object.assign(user, { credentials: 'RPh', title: 'Pharmacy Manager', pharmacyId: ph.id, pharmacy: ph.name, status: 'pending' });
@@ -365,7 +367,7 @@ app.post('/api/register', async (req, res) => {
     sendEmail(user, { subject: 'Welcome to Telecare Grenada', lines: ['Your patient account is ready.', 'You can book video visits, message your doctor, see results and manage prescriptions.'] }).catch(() => {});
   } else {
     const kind = role === 'clinician' ? 'doctor' : 'pharmacy';
-    sendEmail(user, { subject: 'We received your ' + kind + ' application', lines: ['Thank you for applying to join Telecare Grenada.', 'Please upload your ' + (role === 'clinician' ? 'medical practice certificate' : 'proof of pharmacy registration') + ' if you have not already. We verify every application with the relevant authority before access is granted, and we will email you when it is reviewed.'] }).catch(() => {});
+    sendEmail(user, { subject: 'We received your ' + kind + ' application', lines: ['Thank you for applying to join Telecare Grenada.', (REQUIRE_CERTS ? 'Please upload your ' + (role === 'clinician' ? 'medical practice certificate' : 'proof of pharmacy registration') + ' if you have not already. We verify every application with the relevant authority before access is granted.' : 'During the beta, certificates are optional.') + ' We will email you when your application is reviewed.'] }).catch(() => {});
     owners().forEach(o => tell(o, { title: 'New ' + kind + ' application: ' + (role === 'clinician' ? name : str(b.pharmacyName, 120)), link: 'applications', mail: { subject: 'New ' + kind + ' application to review', lines: ['A new ' + kind + ' has applied to join Telecare Grenada.', 'Sign in to review their documents.'] } }));
   }
   createSession(req, res, user);
@@ -647,12 +649,12 @@ app.get('/api/users/:id/avatar', auth, async (req, res) => {
 app.get('/api/verification', auth, (req, res) => {
   const u = req.user, org = orgOf(u);
   res.json({ status: u.status, org: org ? { name: org.name, status: org.status, reviewNote: org.reviewNote || '', regNumber: org.regNumber, licenceNumber: u.licenceNumber, type: u.role === 'pharmacist' ? 'pharmacy' : 'practice' } : null,
-    documents: db.filter('documents', d => d.ownerId === u.id && d.kind === 'verification' && !d.deleted).map(docView), categories: VERIFY_DOC_CATS });
+    documents: db.filter('documents', d => d.ownerId === u.id && d.kind === 'verification' && !d.deleted).map(docView), categories: VERIFY_DOC_CATS, requireCertificates: REQUIRE_CERTS });
 });
 app.post('/api/verification/resubmit', auth, (req, res) => {
   const u = req.user, org = orgOf(u);
   if (!org || org.ownerId !== u.id || !['rejected', 'pending'].includes(u.status)) return res.status(400).json({ error: 'Nothing to resubmit' });
-  if (!db.find('documents', d => d.ownerId === u.id && d.kind === 'verification' && !d.deleted)) return res.status(400).json({ error: 'Upload your certificate first' });
+  if (REQUIRE_CERTS && !db.find('documents', d => d.ownerId === u.id && d.kind === 'verification' && !d.deleted)) return res.status(400).json({ error: 'Upload your certificate first' });
   u.status = 'pending'; org.status = 'pending'; org.reviewNote = ''; db.save();
   audit(u, 'Resubmitted application', org.name);
   owners().forEach(o => tell(o, { title: 'Application resubmitted: ' + org.name, link: 'applications', mail: { subject: 'An application was resubmitted', lines: ['An applicant uploaded new documents and resubmitted.', 'Sign in to review it.'] } }));
@@ -688,7 +690,7 @@ app.get('/api/owner/overview', auth, OWNER, (req, res) => {
       billed30: +inv.filter(i => i.createdAt > now - 30 * DAY).reduce((s, i) => s + i.total, 0).toFixed(2),
       emails30: db.filter('outbox', e => e.at > now - 30 * DAY).length, emailsFailed30: db.filter('outbox', e => e.at > now - 30 * DAY && e.status === 'failed').length },
     weeks, byPractice, byPharmacy,
-    system: { storage: db.mode, encrypted: db.encrypted, email: mailer.configured, emailFrom: mailer.configured ? mailer.from : null, audit: db.verifyAudit(), requireMfa: REQUIRE_MFA, idleMinutes: Math.round(IDLE_MS / 6e4) },
+    system: { requireCertificates: REQUIRE_CERTS, storage: db.mode, encrypted: db.encrypted, email: mailer.configured, emailFrom: mailer.configured ? mailer.from : null, audit: db.verifyAudit(), requireMfa: REQUIRE_MFA, idleMinutes: Math.round(IDLE_MS / 6e4) },
     pendingList: providerOwners().filter(u => u.status === 'pending').sort((a, b) => b.createdAt - a.createdAt).map(providerView)
   });
 });
@@ -702,7 +704,7 @@ app.post('/api/owner/providers/:id/decision', auth, OWNER, (req, res) => {
   const action = (req.body || {}).action, reason = str((req.body || {}).reason, 500), kind = u.role === 'clinician' ? 'doctor' : 'pharmacy';
   const staffIds = db.filter('users', x => x.id !== u.id && (u.role === 'clinician' ? x.practiceId === org.id : x.pharmacyId === org.id)).map(x => x.id);
   if (action === 'approve') {
-    if (!db.find('documents', d => d.ownerId === u.id && d.kind === 'verification' && !d.deleted)) return res.status(400).json({ error: 'There is no certificate on file to verify' });
+    if (REQUIRE_CERTS && !db.find('documents', d => d.ownerId === u.id && d.kind === 'verification' && !d.deleted)) return res.status(400).json({ error: 'There is no certificate on file to verify' });
     u.status = 'active'; org.status = 'approved'; org.approvedAt = Date.now(); org.approvedBy = req.user.id; org.reviewNote = '';
     tell(u.id, { title: 'Your ' + kind + ' account is approved', mail: { subject: 'Your Telecare Grenada application is approved', lines: ['Good news: your credentials were verified and your ' + kind + ' account is now active.', u.role === 'clinician' ? 'Sign in to set your fees and invite your front-desk staff.' : 'Sign in to start receiving e-prescriptions and invite your pharmacists.'] } });
   } else if (action === 'reject') {

@@ -1515,7 +1515,7 @@ function registerPatientDialog(after) {
     <div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="rp_ins">Insurance</label><select id="rp_ins">${S.meta.insurers.map(i => `<option>${esc(i)}</option>`).join('')}</select></div>
     <div class="field" style="margin:0"><label for="rp_pol">Policy number</label><input id="rp_pol" type="text"></div></div>
     ${S.user.role === 'admin' ? `<div class="field"><label for="rp_doc">Assigned doctor</label><select id="rp_doc">${S.meta.clinicians.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>` : ''}
-    <p class="small muted" style="margin-top:10px">${ic('shield', 12)} The patient gets a temporary password and must set their own at first sign-in.</p><div id="rp_out"></div></div>`);
+    <p class="small muted" style="margin-top:10px">${ic('shield', 12)} The patient gets an email invitation with a one-time link to set their own password.</p><div id="rp_out"></div></div>`);
   let created = null;
   modal({ title: 'Register new patient', body, wide: true, actions: [{ label: 'Close', onClick: () => { if (created && after) setTimeout(() => after(created), 0); else render(); } }, { label: 'Register patient', kind: 'btn-primary', icon: 'plus', onClick: async b => {
     const out = b.querySelector('#rp_out'); out.innerHTML = '';
