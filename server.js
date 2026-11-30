@@ -47,8 +47,18 @@ const MAX_UPLOAD = 8 * 1024 * 1024, MAX_AVATAR = 2 * 1024 * 1024;
 const REQUIRE_CERTS = process.env.REQUIRE_CERTIFICATES === 'true';
 /* Video relay: STUN finds a direct path; a TURN relay is needed when either side is on a mobile network or strict Wi-Fi.
    Set TURN_URL (comma-separated, e.g. turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443), TURN_USERNAME, TURN_CREDENTIAL. */
-const ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }]
-  .concat(process.env.TURN_URL ? [{ urls: process.env.TURN_URL.split(',').map(x => x.trim()).filter(Boolean), username: process.env.TURN_USERNAME || '', credential: process.env.TURN_CREDENTIAL || '' }] : []);
+const STUN = { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] };
+/* With no TURN_URL, the beta uses Metered's free Open Relay (TURN_RELAY=off turns it off). It authenticates with a shared secret,
+   so each user gets short-lived credentials. Video stays end-to-end encrypted (DTLS-SRTP); the relay only forwards packets. */
+const RELAY_HOST = process.env.TURN_RELAY_HOST || 'staticauth.openrelay.metered.ca';
+const RELAY_SECRET = process.env.TURN_RELAY_SECRET || 'openrelayprojectsecret';
+function iceServersFor(uid) {
+  if (process.env.TURN_URL) return [STUN, { urls: process.env.TURN_URL.split(',').map(x => x.trim()).filter(Boolean), username: process.env.TURN_USERNAME || '', credential: process.env.TURN_CREDENTIAL || '' }];
+  if (process.env.TURN_RELAY === 'off') return [STUN];
+  const username = Math.floor(Date.now() / 1000 + 24 * 3600) + ':' + String(uid).slice(-12);
+  const credential = require('crypto').createHmac('sha1', RELAY_SECRET).update(username).digest('base64');
+  return [STUN, { urls: ['turn:' + RELAY_HOST + ':80', 'turn:' + RELAY_HOST + ':80?transport=tcp', 'turn:' + RELAY_HOST + ':443', 'turns:' + RELAY_HOST + ':443?transport=tcp'], username, credential }];
+}
 
 const app = express();
 app.disable('x-powered-by');
@@ -778,7 +788,7 @@ app.get('/api/meta', auth, (req, res) => {
   const out = { em: REF.EM_CODES, icd: REF.ICD10, pharmacies: pharmacyNames(), insurers: REF.INSURERS, coveragePct: REF.COVERAGE_PCT,
     labs: Object.entries(REF.LAB_TESTS).map(([key, t]) => ({ key, name: t.name })), idleMs: IDLE_MS, emailConfigured: mailer.configured,
     clinicians: (u.role === 'patient' ? bookableClinicians(u) : (u.role === 'clinician' || u.role === 'admin') ? clinicianIdsOf(u.practiceId).map(id => db.get('users', id)) : []).map(brief),
-    docCategories: u.role === 'patient' ? PATIENT_DOC_CATS : VERIFY_DOC_CATS, iceServers: ICE_SERVERS };
+    docCategories: u.role === 'patient' ? PATIENT_DOC_CATS : VERIFY_DOC_CATS, iceServers: iceServersFor(u.id) };
   if (u.role === 'clinician') { out.directory = db.filter('users', x => x.role === 'clinician' && x.id !== u.id && activeUser(x)).map(brief); out.fees = feesOf(u); }
   if (u.role === 'patient') { out.primaryClinicianId = u.primaryClinicianId; out.careTeamIds = [...careTeam(u)];
     out.careGrants = activeGrants(u.id).filter(g => g.type !== 'share').map(g => ({ id: g.id, clinicianId: g.clinicianId, type: g.type, createdAt: g.createdAt })); }

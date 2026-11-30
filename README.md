@@ -61,7 +61,7 @@ To reset to the demo data, stop the server and delete the `data/` folder.
 | `OWNER_EMAIL`, `OWNER_NAME` | recommended | Creates the real owner account on first start and emails (or logs) a one-time link to set its password |
 | `BREVO_API_KEY`, `MAIL_FROM` | for email (free plan) | Brevo's email API. Use this on Render's free plan, which blocks outgoing SMTP. `MAIL_FROM` must be a sender verified in Brevo, e.g. `Telecare Grenada <gregghosten@gmail.com>` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | for email (paid hosting) | Any SMTP provider: Google Workspace (app password), Microsoft 365, Zoho, Brevo, Resend, Postmark, Mailgun. Port 587 (STARTTLS) or 465. `MAIL_FROM` e.g. `Telecare Grenada <no-reply@yourdomain.gd>` |
-| `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` | for video on mobile data | A TURN relay so video connects when either side is on a mobile network or strict Wi-Fi (e.g. Metered, Twilio, Cloudflare Calls). `TURN_URL` can list several, comma-separated |
+| `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` | optional | Your own video relay. Without it, the beta uses Metered's free Open Relay so calls connect across mobile networks; set `TURN_RELAY=off` to disable it. For real patients, use a relay under a BAA |
 | `REQUIRE_CERTIFICATES` | at launch | `true` makes the council or pharmacy registration number and certificate upload required. Leave unset during the beta (they are optional) |
 | `SAMPLE_DATA` | optional | Beta: new patients, and doctors and pharmacies when approved, get made-up sample data so their dashboards are not empty (existing empty accounts get it once at startup). Set to `false` to turn off |
 | `REQUIRE_MFA` | optional | `off`, `staff` or `all`. Use `staff` for any pilot |

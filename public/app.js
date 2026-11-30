@@ -441,6 +441,7 @@ function connectWS() {
     if (['peer_joined', 'offer', 'answer', 'ice', 'chat', 'hangup', 'peer_left'].includes(m.type)) { if (S.call && S.call.onSignal) S.call.onSignal(m); return; }
     if (m.type === 'refresh') { if (m.toast) toast(m.toast); softRefresh(); }
   };
+  ws.onopen = () => { if (S.call && S.ws === ws) wsSend({ type: 'join', appointmentId: S.call.id }); };   // rejoin a call after a dropped connection
   ws.onclose = () => { if (S.user && S.ws === ws) setTimeout(() => { if (S.user) connectWS(); }, 2500); };
 }
 const wsSend = m => { try { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(m)); } catch {} };
@@ -1886,48 +1887,97 @@ async function attachStream(sel, stream, call) {
     const v = $(sel);
     if (v && v.isConnected) {
       if (v.srcObject !== stream) v.srcObject = stream;
-      v.muted = sel === '#selfVid' || v.muted;
-      try { await v.play(); } catch (e) { if (e && e.name === 'NotAllowedError') { setCallStatus('Tap the video to start'); v.addEventListener('click', () => v.play().catch(() => {}), { once: true }); } }
+      const self = sel === '#selfVid';
+      v.muted = true;   // muted video may always autoplay; sound is turned on right after for the other person
+      try { await v.play(); } catch {}
+      if (!self) {
+        v.muted = false;
+        try { await v.play(); hideSoundBtn(); } catch { v.muted = true; v.play().catch(() => {}); showSoundBtn(v); }
+      }
       return;
     }
     await new Promise(r => setTimeout(r, 100));
   }
 }
+function showSoundBtn(v) {
+  const st = $('.stage'); if (!st || $('#soundBtn')) return;
+  const b = h(`<button class="btn btn-primary btn-sm" id="soundBtn" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:5">${ic('video', 15)}<span>Tap to turn on sound</span></button>`);
+  b.onclick = () => { v.muted = false; v.play().catch(() => {}); b.remove(); };
+  st.append(b);
+}
+function hideSoundBtn() { const b = $('#soundBtn'); if (b) b.remove(); }
+function mediaError(e) {
+  const n = e && e.name;
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'Camera and microphone are blocked. Tap the camera icon in the address bar (or your phone Settings for this browser), allow access, then reload.';
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'No camera or microphone was found on this device.';
+  if (n === 'NotReadableError' || n === 'AbortError') return 'Your camera is being used by another app (for example WhatsApp, Zoom or FaceTime). Close it and reload.';
+  return 'Could not start your camera. Reload the page and try again.';
+}
+async function getMedia() {
+  const md = navigator.mediaDevices;
+  if (!md || !md.getUserMedia) throw Object.assign(new Error('unsupported'), { name: 'NotSupported' });
+  try { return await md.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch (e) {
+    if (e && (e.name === 'NotFoundError' || e.name === 'OverconstrainedError' || e.name === 'NotReadableError')) {
+      try { return await md.getUserMedia({ video: true, audio: true }); } catch {}
+      try { const a = await md.getUserMedia({ audio: true }); toast('No camera available, joining with sound only', true); return a; } catch {}
+    }
+    throw e;
+  }
+}
 async function startCall(a) {
   cleanupCall();
-  const call = S.call = { id: a.id, pc: null, local: null, timer: null, onSignal: null };
+  const call = S.call = { id: a.id, pc: null, local: null, timer: null, onSignal: null, remote: null };
+  try { S.meta = await api('/meta', { bg: true }); } catch {}   // fresh relay credentials for this call
   try {
-    call.local = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    call.local = await getMedia();
     if (S.call !== call) { call.local.getTracks().forEach(t => t.stop()); return; }
     await attachStream('#selfVid', call.local, call);
-    setCallStatus('Waiting for the other person…');
-  } catch { setCallStatus('Camera or microphone blocked'); toast('Allow camera and microphone access in your browser to join by video. Chat still works.', true); }
-  const pc = call.pc = new RTCPeerConnection({ iceServers: (S.meta && S.meta.iceServers) || [{ urls: 'stun:stun.l.google.com:19302' }] });
-  pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') setCallStatus('Could not connect video. Try Wi-Fi, or use the chat.'); };
-  if (call.local) call.local.getTracks().forEach(t => pc.addTrack(t, call.local));
-  pc.onicecandidate = e => { if (e.candidate) wsSend({ type: 'ice', candidate: e.candidate }); };
-  const remote = new MediaStream();
-  pc.ontrack = e => {
-    const st = e.streams && e.streams[0];
-    (st ? st.getTracks() : [e.track]).forEach(t => { if (!remote.getTracks().includes(t)) remote.addTrack(t); });
-    const rv = $('#remoteVid'); if (!rv) return;
-    rv.hidden = false; const ph = $('#cPh'); if (ph) ph.hidden = true;
-    attachStream('#remoteVid', remote, call);
-    setCallStatus('Live', true);
-    if (!call.timer) { let s = 0; call.timer = setInterval(() => { s++; setCallStatus('Live · ' + String((s / 60) | 0).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'), true); }, 1000); }
+    setCallStatus('Waiting for the other person to join…');
+  } catch (e) {
+    const msg = e && e.name === 'NotSupported' ? 'This browser cannot make video calls. Use Chrome, Safari or Edge.' : mediaError(e);
+    setCallStatus('Camera not available'); toast(msg + ' Chat still works.', true);
+    const ph = $('#cPh'); if (ph) { const p = ph.querySelector('p, .small'); if (p) p.textContent = msg; }
+  }
+  /* a fresh connection for every (re)negotiation, so a reload or rejoin on either side always reconnects */
+  const newPc = () => {
+    try { if (call.pc) call.pc.close(); } catch {}
+    const pc = call.pc = new RTCPeerConnection({ iceServers: (S.meta && S.meta.iceServers) || [{ urls: 'stun:stun.l.google.com:19302' }] });
+    call.remote = new MediaStream();
+    if (call.local) call.local.getTracks().forEach(t => pc.addTrack(t, call.local));
+    else { pc.addTransceiver('video', { direction: 'recvonly' }); pc.addTransceiver('audio', { direction: 'recvonly' }); }
+    pc.onicecandidate = e => { if (e.candidate && call.pc === pc) wsSend({ type: 'ice', candidate: e.candidate }); };
+    pc.onconnectionstatechange = () => {
+      if (call.pc !== pc) return;
+      if (pc.connectionState === 'connecting') setCallStatus('Connecting video…');
+      if (pc.connectionState === 'failed') setCallStatus('Video could not connect on this network. Try Wi-Fi, or keep using the chat.');
+    };
+    pc.ontrack = e => {
+      if (call.pc !== pc) return;
+      const st = e.streams && e.streams[0];
+      (st ? st.getTracks() : [e.track]).forEach(t => { if (!call.remote.getTracks().includes(t)) call.remote.addTrack(t); });
+      const rv = $('#remoteVid'); if (!rv) return;
+      rv.hidden = false; const ph = $('#cPh'); if (ph) ph.hidden = true;
+      attachStream('#remoteVid', call.remote, call);
+      setCallStatus('Live', true);
+      if (!call.timer) { let s = 0; call.timer = setInterval(() => { s++; setCallStatus('Live · ' + String((s / 60) | 0).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'), true); }, 1000); }
+    };
+    return pc;
   };
+  newPc();
+  let pending = [];
   call.onSignal = async m => {
     try {
-      if (m.type === 'peer_joined') { const o = await pc.createOffer(); await pc.setLocalDescription(o); wsSend({ type: 'offer', sdp: o }); setCallStatus('Connecting to ' + m.name + '…'); }
-      else if (m.type === 'offer') { await pc.setRemoteDescription(m.sdp); const ans = await pc.createAnswer(); await pc.setLocalDescription(ans); wsSend({ type: 'answer', sdp: ans }); }
-      else if (m.type === 'answer') await pc.setRemoteDescription(m.sdp);
-      else if (m.type === 'ice') { try { await pc.addIceCandidate(m.candidate); } catch {} }
+      if (m.type === 'peer_joined') { const pc = newPc(); pending = []; const o = await pc.createOffer(); await pc.setLocalDescription(o); wsSend({ type: 'offer', sdp: o }); setCallStatus('Connecting to ' + m.name + '…'); }
+      else if (m.type === 'offer') { const pc = newPc(); pending = []; await pc.setRemoteDescription(m.sdp); const ans = await pc.createAnswer(); await pc.setLocalDescription(ans); wsSend({ type: 'answer', sdp: ans });
+        for (const c of pending.splice(0)) { try { await pc.addIceCandidate(c); } catch {} } }
+      else if (m.type === 'answer') { const pc = call.pc; if (pc.signalingState === 'have-local-offer') { await pc.setRemoteDescription(m.sdp); for (const c of pending.splice(0)) { try { await pc.addIceCandidate(c); } catch {} } } }
+      else if (m.type === 'ice') { const pc = call.pc; if (!pc.remoteDescription) pending.push(m.candidate); else { try { await pc.addIceCandidate(m.candidate); } catch {} } }
       else if (m.type === 'chat') addChat(m.fromName, m.body, false);
-      else if (m.type === 'peer_left' || m.type === 'hangup') { setCallStatus(m.type === 'hangup' ? 'The other person ended the visit' : 'The other person left'); const rv = $('#remoteVid'); if (rv) rv.hidden = true; const ph = $('#cPh'); if (ph) ph.hidden = false; if (call.timer) { clearInterval(call.timer); call.timer = null; } }
-    } catch {}
+      else if (m.type === 'peer_left' || m.type === 'hangup') { setCallStatus(m.type === 'hangup' ? 'The other person ended the visit' : 'The other person left. Waiting for them to rejoin…'); const rv = $('#remoteVid'); if (rv) rv.hidden = true; const ph = $('#cPh'); if (ph) ph.hidden = false; hideSoundBtn(); if (call.timer) { clearInterval(call.timer); call.timer = null; } newPc(); }
+    } catch (e) { console.warn('call signalling', e && e.message); }
   };
-  const join = () => wsSend({ type: 'join', appointmentId: a.id });
-  if (S.ws && S.ws.readyState === 1) join(); else if (S.ws) S.ws.addEventListener('open', join, { once: true });
+  if (S.ws && S.ws.readyState === 1) wsSend({ type: 'join', appointmentId: a.id });   // otherwise ws.onopen joins
 }
 function cleanupCall() {
   const c = S.call; if (!c) return;
