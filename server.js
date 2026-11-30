@@ -442,6 +442,21 @@ app.patch('/api/me', auth, (req, res) => {
   res.json({ user: publicUser(u) });
 });
 
+/* change your sign-in email (password required); the old address is told */
+app.post('/api/me/email', auth, async (req, res) => {
+  const u = req.user, b = req.body || {}, email = str(b.email, 200).toLowerCase();
+  if (!validEmail(email)) return res.status(400).json({ error: 'Enter a valid email address' });
+  if (!(await bcrypt.compare(String(b.password || ''), u.passHash))) { audit(u, 'Failed email change', '', { flag: 'security' }); return res.status(400).json({ error: 'Your password is not right' }); }
+  if (email === u.email) return res.status(400).json({ error: 'That is already your email' });
+  if (db.userByEmail(email)) return res.status(409).json({ error: 'That email is already used by another account' });
+  const old = u.email;
+  u.email = email; db.save();
+  audit(u, 'Changed sign-in email', old + ' to ' + email, { flag: 'security' });
+  sendEmail({ ...u, email: old }, { subject: 'Your Telecare Grenada email was changed', lines: ['The sign-in email for your account was changed to ' + email + '.', 'If this was not you, contact Telecare Grenada immediately.'] }, { force: true }).catch(() => {});
+  sendEmail(u, { subject: 'Your new sign-in email is confirmed', lines: ['From now on, sign in to Telecare Grenada with ' + email + '.'] }, { force: true }).catch(() => {});
+  res.json({ user: publicUser(u) });
+});
+
 /* one-time links: invites and password resets */
 app.post('/api/token/check', (req, res) => {
   const r = readToken((req.body || {}).token);
@@ -903,6 +918,7 @@ app.post('/api/patients', auth, STAFF, async (req, res) => {
     mrn: 'TG-' + (10600 + db.filter('users', u => u.role === 'patient').length + 1), dob: str(b.dob, 10), sex: str(b.sex, 20), phone: str(b.phone, 40), address: str(b.address, 160),
     insurer: REF.INSURERS.includes(b.insurer) ? b.insurer : 'Self-pay', policyNo: str(b.policyNo, 40), primaryClinicianId: primary,
     conditions: [], allergies: [], meds: [], immunizations: [], vitals: [] });
+  try { SAMPLE.forPatient(user); } catch (e) { console.error('sample data:', e.message); }
   const link = await inviteUser(user, me, practiceName(me.practiceId));
   audit(me, 'Registered patient', name + ' (' + user.mrn + ')', { patientId: user.id });
   if (me.id !== primary) tell(primary, { title: 'New patient registered: ' + name, link: 'patients', mail: false });
@@ -1540,15 +1556,15 @@ async function bootstrapOwner() {
   }
 }
 
-/* Beta: give existing accounts that have nothing yet some sample data, once. */
+/* Beta: every patient, doctor and pharmacy gets sample data once (added on top of anything already there). */
 function backfillSamples() {
   if (!SAMPLE.enabled) return;
   let n = 0;
   db.filter('users', u => !u.sample && !u.sampleSeeded && !u.disabled && u.status === 'active').forEach(u => {
     try {
-      if (u.role === 'patient' && u.primaryClinicianId && !db.find('appointments', a => a.patientId === u.id)) { SAMPLE.forPatient(u); n++; }
-      else if (u.role === 'clinician' && isOrgOwner(u) && activeUser(u) && !db.find('appointments', a => a.clinicianId === u.id)) { SAMPLE.forDoctor(u); n++; }
-      else if (u.role === 'pharmacist' && isOrgOwner(u) && activeUser(u) && !db.find('prescriptions', r => r.dispensedPharmacy === u.pharmacy)) { SAMPLE.forPharmacy(u); n++; }
+      if (u.role === 'patient' && u.primaryClinicianId) { SAMPLE.forPatient(u); n++; }
+      else if (u.role === 'clinician' && isOrgOwner(u) && activeUser(u)) { SAMPLE.forDoctor(u); n++; }
+      else if (u.role === 'pharmacist' && isOrgOwner(u) && activeUser(u)) { SAMPLE.forPharmacy(u); n++; }
     } catch (e) { console.error('sample data:', e.message); }
   });
   if (n) console.log('  Sample data added to ' + n + ' existing account' + (n === 1 ? '' : 's'));

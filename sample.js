@@ -52,6 +52,10 @@ module.exports = function makeSample(db) {
   let invN = () => 'INV-' + (1040 + db.all('invoices').length + 1);
 
   function fill(p, prof, now) {
+    if ((p.conditions || []).length || (p.meds || []).length || (p.vitals || []).length) {   // keep what is there, add a few readings
+      p.vitals = (p.vitals || []).concat([20, 3].map((d, i) => ({ id: db.id('c'), at: now - d * DAY, sys: prof.vit.sys + 3 - i * 3, dia: prof.vit.dia + 2 - i, hr: prof.vit.hr, weight: prof.vit.weight, glucose: null, spo2: 98, source: 'clinic' })));
+      return;
+    }
     p.conditions = prof.conditions.map(([name, code, since]) => ({ id: db.id('c'), name, code, since }));
     p.allergies = prof.allergies.map(([name, reaction, severity]) => ({ id: db.id('c'), name, reaction, severity }));
     p.meds = prof.meds.map(([name, dose, freq]) => ({ id: db.id('c'), name, dose, freq, status: 'active' }));

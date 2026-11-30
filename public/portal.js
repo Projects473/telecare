@@ -333,11 +333,22 @@ async function shrinkImage(file) {
     return blob || file;
   } catch { return file; }
 }
+function changeEmailDialog() {
+  const body = h(`<div><p class="muted">You will sign in with the new email from now on. Notifications go there too.</p>
+    <div class="field"><label for="ce_e">New email</label><input id="ce_e" type="email" autocomplete="email" value=""></div>
+    <div class="field"><label for="ce_p">Your current password</label><input id="ce_p" type="password" autocomplete="current-password"></div><div id="ce_err"></div></div>`);
+  modal({ title: 'Change sign-in email', body, actions: [{ label: 'Cancel' }, { label: 'Change email', kind: 'btn-primary', onClick: async b => {
+    try { const r = await api('/me/email', { body: { email: val(b, '#ce_e'), password: $('#ce_p', b).value } }); S.user = Object.assign(S.user, r.user); toast('Email changed to ' + r.user.email); render(); }
+    catch (x) { b.querySelector('#ce_err').innerHTML = `<div class="err">${esc(x.message)}</div>`; return false; }
+  } }] });
+}
 function emailPrefCard() {
   const u = S.user;
   const c = card('Email notifications');
   const b = h(`<div class="card-body"><label class="switch"><input type="checkbox" id="ep_on" ${u.emailNotifications === false ? '' : 'checked'}><span class="sl"></span><span><b>Email me when something happens</b><br><span class="small muted">Bookings, changes, messages, results, prescriptions and account updates, sent to ${esc(u.email)}. For your privacy, emails never include health details.</span></span></label>
     <p class="small faint" style="margin-top:10px">Security emails (password changes, sign-in alerts, approvals) are always sent.</p></div>`);
+  const ce = h(`<div class="row" style="justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)"><span class="small"><span class="muted">Sign-in email</span><br><b>${esc(u.email)}</b></span></div>`);
+  ce.append(btn('Change email', 'btn-ghost btn-sm', changeEmailDialog, 'mail')); b.append(ce);
   b.querySelector('#ep_on').onchange = async e => { try { const r = await api('/me', { method: 'PATCH', body: { emailNotifications: e.target.checked } }); S.user = Object.assign(S.user, r.user); toast(e.target.checked ? 'Email notifications on' : 'Email notifications off'); } catch (x) { toast(x.message, true); e.target.checked = !e.target.checked; } };
   c.append(b);
   return c;
