@@ -1935,6 +1935,11 @@ async function startCall(a) {
     if (S.call !== call) { call.local.getTracks().forEach(t => t.stop()); return; }
     await attachStream('#selfVid', call.local, call);
     setCallStatus('Waiting for the other person to join…');
+    const vt = call.local.getVideoTracks()[0];
+    if (vt) {   // Safari pauses a tab's camera when another tab or app takes it
+      vt.onmute = () => { if (S.call === call) toast('Your camera was paused, probably because another tab or app started using it. Close the other one, then tap Video help and Restart my camera.', true); };
+      vt.onended = () => { if (S.call === call) { setCallStatus('Your camera stopped'); toast('Your camera stopped. Tap Video help, then Restart my camera.', true); } };
+    }
   } catch (e) {
     const msg = e && e.name === 'NotSupported' ? 'This browser cannot make video calls. Use Chrome, Safari or Edge.' : mediaError(e);
     setCallStatus('Camera not available'); toast(msg + ' Chat still works.', true);

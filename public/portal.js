@@ -782,7 +782,7 @@ async function callReport() {
   L.push('Telecare call report ' + new Date().toISOString());
   if (!c) { L.push('No call in progress on this page'); return L; }
   const lt = c.local ? c.local.getTracks() : [];
-  L.push('My camera: ' + (lt.find(t => t.kind === 'video') ? (t => t.label + ' ' + t.readyState + (t.enabled ? '' : ' (turned off)'))(lt.find(t => t.kind === 'video')) : 'NOT STARTED'));
+  L.push('My camera: ' + (lt.find(t => t.kind === 'video') ? (t => t.label + ' ' + t.readyState + (t.enabled ? '' : ' (turned off)') + (t.muted ? ' (PAUSED BY THE BROWSER: another tab or app is using the camera)' : ''))(lt.find(t => t.kind === 'video')) : 'NOT STARTED'));
   L.push('My microphone: ' + (lt.find(t => t.kind === 'audio') ? lt.find(t => t.kind === 'audio').readyState : 'NOT STARTED'));
   L.push('My picture on screen: ' + (sv ? sv.videoWidth + 'x' + sv.videoHeight + (sv.paused ? ' (paused)' : '') : 'no element'));
   L.push('Live connection to Telecare: ' + (S.ws ? ['connecting', 'open', 'closing', 'closed'][S.ws.readyState] : 'none'));
@@ -794,6 +794,8 @@ async function callReport() {
       stats.forEach(r => { byId[r.id] = r; if (r.type === 'candidate-pair' && (r.nominated || r.selected) && r.state === 'succeeded') pair = r; });
       if (pair) { const lc = byId[pair.localCandidateId] || {}, rc = byId[pair.remoteCandidateId] || {}; L.push('Route: me ' + (lc.candidateType || '?') + ' ' + (lc.protocol || '') + ', them ' + (rc.candidateType || '?') + ' (relay means the relay server is carrying the video)'); }
       else L.push('Route: none found yet');
+      let outV = null; stats.forEach(r => { if (r.type === 'outbound-rtp' && r.kind === 'video') outV = r; });
+      L.push('Video sent: ' + (outV ? (outV.framesEncoded || outV.framesSent || 0) + ' frames, ' + Math.round((outV.bytesSent || 0) / 1024) + ' KB' : 'none'));
       let inV = null; stats.forEach(r => { if (r.type === 'inbound-rtp' && r.kind === 'video') inV = r; });
       L.push('Video received: ' + (inV ? (inV.framesDecoded || 0) + ' frames, ' + Math.round((inV.bytesReceived || 0) / 1024) + ' KB' : 'none'));
     } catch {}
