@@ -30,7 +30,8 @@ function docRow(d, { onDelete } = {}) {
   const isImg = /^image\/(png|jpeg|webp)$/.test(d.mime);
   const r = h(`<div class="li doc"><span class="ico">${ic(isImg ? 'camera' : 'doc')}</span><div class="main"><div class="t">${esc(d.category)}</div>
     <div class="sub">${esc(d.filename)} · ${fmtSize(d.size)} · ${fmtDate(d.uploadedAt)}${d.uploadedByName && S.user && d.uploadedByName !== S.user.name ? ' · ' + esc(d.uploadedByName) : ''}</div></div>
-    <div class="wrapflex acts"><a class="btn btn-ghost btn-sm" href="${esc(d.url)}" target="_blank" rel="noopener">${ic('doc', 15)}<span>Open</span></a></div></div>`);
+    <div class="wrapflex acts"></div></div>`);
+  r.querySelector('.acts').append(btn('Open', 'btn-ghost btn-sm', () => openFileViewer(d.url, d.filename, { title: d.category, mime: d.mime }), isImg ? 'camera' : 'doc'));
   if (onDelete) r.querySelector('.acts').append(btn('Remove', 'btn-danger-ghost btn-sm', () => onDelete(d)));
   return r;
 }
@@ -1528,10 +1529,11 @@ async function savePdf(url, name) {
 }
 /* phones: show the PDF inside Telecare with a Close button, and Save or share through the phone's own share sheet */
 let pdfjsLib = null;
-async function openPdfViewer(url, fallbackName) {
-  const v = h(`<div class="pdfview" role="dialog" aria-modal="true" aria-label="Health file PDF">
-    <div class="pv-bar"><button type="button" class="pv-close btn btn-ghost btn-sm">${ic('x', 16)}<span>Close</span></button><b class="pv-t">Health file</b><button type="button" class="pv-share btn btn-primary btn-sm" disabled>${ic('download', 16)}<span>Save or share</span></button></div>
-    <div class="pv-pages"><div class="pv-msg">Preparing your PDF…</div></div></div>`);
+async function openPdfViewer(url, fallbackName) { return openFileViewer(url, fallbackName, { title: 'Health file', mime: 'application/pdf' }); }
+async function openFileViewer(url, fallbackName, { title, mime } = {}) {
+  const v = h(`<div class="pdfview" role="dialog" aria-modal="true" aria-label="${esc(title || 'Document')}">
+    <div class="pv-bar"><button type="button" class="pv-close btn btn-ghost btn-sm">${ic('x', 16)}<span>Close</span></button><b class="pv-t">${esc(title || 'Document')}</b><button type="button" class="pv-share btn btn-primary btn-sm" disabled>${ic('download', 16)}<span>Save or share</span></button></div>
+    <div class="pv-pages"><div class="pv-msg">Opening…</div></div></div>`);
   const close = () => { v.remove(); document.removeEventListener('keydown', onKey); document.body.classList.remove('noscroll'); };
   const onKey = e => { if (e.key === 'Escape') close(); };
   v.querySelector('.pv-close').onclick = close; document.addEventListener('keydown', onKey);
@@ -1541,13 +1543,23 @@ async function openPdfViewer(url, fallbackName) {
     const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
     if (!r.ok) { let m = 'Could not load the PDF'; try { m = (await r.json()).error || m; } catch {} throw new Error(m); }
     const name = ((r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/) || [])[1] || fallbackName;
-    const blob = await r.blob(), file = new File([blob], name, { type: 'application/pdf' });
-    v.querySelector('.pv-t').textContent = name.replace(/-/g, ' ').replace(/\.pdf$/, '');
+    const type = (r.headers.get('content-type') || mime || '').split(';')[0];
+    const blob = await r.blob(), file = new File([blob], name, { type: type || 'application/octet-stream' });
+    if (!title) v.querySelector('.pv-t').textContent = name.replace(/-/g, ' ').replace(/\.pdf$/, '');
     const share = v.querySelector('.pv-share'); share.disabled = false;
     share.onclick = async () => {
       try { if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); return; } } catch (e) { if (e.name === 'AbortError') return; }
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
     };
+    if (/^image\//.test(type)) {   // photos and scans
+      const img = new Image(); img.alt = title || name; img.className = 'pv-img';
+      const shown = await new Promise(ok => { img.onload = () => ok(true); img.onerror = () => ok(false); img.src = URL.createObjectURL(blob); });
+      msg.remove();
+      if (shown) { pages.append(img); v._url = img.src; }
+      else pages.append(h(`<div class="pv-msg">This photo is in a format this browser cannot show (often iPhone HEIC photos outside Safari).<br>Use <b>Save or share</b> to open it on your device.</div>`));
+      return;
+    }
+    if (type !== 'application/pdf') { msg.textContent = 'This file cannot be previewed here. Use Save or share to open it.'; return; }
     if (!pdfjsLib) { pdfjsLib = await import('/vendor/pdfjs/pdf.min.js'); pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.js'; }
     const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false, standardFontDataUrl: '/vendor/pdfjs/standard_fonts/' }).promise;
     msg.remove();
@@ -1564,3 +1576,11 @@ async function openPdfViewer(url, fallbackName) {
     pages.append(btn('Download it instead', 'btn-ghost btn-sm', () => downloadFile(url, fallbackName), 'download'));
   }
 }
+/* any link to an uploaded file opens in the in-app viewer (a new tab loses the sign-in in the iPhone app and has no way back) */
+document.addEventListener('click', e => {
+  const a = e.target.closest && e.target.closest('a[href^="/api/documents/"]');
+  if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return;
+  e.preventDefault();
+  const img = a.querySelector('img');
+  openFileViewer(a.getAttribute('href'), (img && img.alt) || 'document', { title: img ? 'Photo from the patient' : 'Document' });
+});
