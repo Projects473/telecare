@@ -724,3 +724,15 @@ body.noscroll{overflow:hidden}
 .pdfview canvas{background:#fff;border-radius:4px;box-shadow:0 4px 18px rgba(0,0,0,.35);max-width:100%;height:auto}
 .pdfview .pv-msg{color:#d7e6e3;margin-top:40px;text-align:center}
 .pdfview .pv-img{max-width:100%;max-height:calc(100vh - 110px);object-fit:contain;border-radius:6px;background:#fff;box-shadow:0 4px 18px rgba(0,0,0,.35)}
+/* v5.23: refresh button on phones and in the home-screen app */
+#refreshBtn{display:none}
+@media (max-width:900px){#refreshBtn{display:grid}}
+@media (display-mode:standalone){#refreshBtn{display:grid}}
+#refreshBtn.spin svg{animation:tcspin .8s linear infinite}
+@keyframes tcspin{to{transform:rotate(360deg)}}
+/* v5.24: preview a file before uploading it */
+.fpreview{display:flex;gap:12px;align-items:center;border:1px solid var(--border);border-radius:12px;padding:10px;margin:-4px 0 12px;background:var(--surface)}
+.fpreview .fp-thumb{width:64px;height:64px;flex:none;border-radius:8px;overflow:hidden;background:var(--surface-2);display:grid;place-items:center;color:var(--fg-muted)}
+.fpreview .fp-thumb img,.fpreview .fp-thumb canvas{width:100%;height:100%;object-fit:cover;display:block}
+.fpreview .fp-main{min-width:0;display:flex;flex-direction:column}
+.fpreview .fp-main b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

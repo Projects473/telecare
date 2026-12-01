@@ -8,6 +8,7 @@ const h = html => { const t = document.createElement('template'); t.innerHTML = 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 const IC = {
   home: '<path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/>',
+  refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
   phoneoff: '<path d="M3 15.5c5-4.6 13-4.6 18 0l-2.2 2.6-3.3-1.6v-2.6a13 13 0 0 0-7 0v2.6l-3.3 1.6Z"/>',
@@ -303,6 +304,7 @@ async function startApp() {
   root.append(h(`<header class="bar"><div class="bar-in">
     <a class="brand" href="#/${defaultRoute()}"><span class="logo">${LOGO}</span><span class="t">Telecare Grenada<span class="sub">${{ clinician: 'Clinician workspace', admin: 'Front desk', patient: 'Patient portal', pharmacist: 'Pharmacy network', owner: 'Owner console' }[u.role]}</span></span></a>
     <span class="spacer"></span>
+    <button class="icon-btn" id="refreshBtn" title="Refresh" aria-label="Refresh this page">${ic('refresh', 18)}</button>
     <button class="icon-btn bell" id="bellBtn" title="Notifications" aria-label="Notifications">${ic('bell', 18)}<i class="bdot" id="bellDot" hidden></i></button>
     <a class="who" href="#/profile" title="Your profile"><span class="avatar" id="meAvatar"></span><span class="nm">${esc(u.name)}</span></a>
     <button class="icon-btn" id="themeBtn" title="Light or dark mode" aria-label="Toggle light or dark mode">${ic('sun', 17)}</button>
@@ -310,6 +312,7 @@ async function startApp() {
   root.append(h(`<div class="shell"><aside class="side"><nav class="nav" id="nav" aria-label="Main"></nav><div class="side-foot" id="sideFoot"></div></aside><main id="main"></main></div>`));
   root.append(h(`<nav class="tabbar" id="tabbar" aria-label="Main"></nav>`));
   $('#themeBtn').onclick = toggleTheme;
+  $('#refreshBtn').onclick = refreshApp;
   $('#bellBtn').onclick = openNotifications;
   $('#meAvatar').replaceWith(Object.assign(avatarEl(u), { id: 'meAvatar' }));
   $('#logoutBtn').onclick = async () => { try { await api('/logout', { method: 'POST', quiet: true }); } catch {} cleanupCall(); stopIdle(); S.user = null; location.hash = ''; location.reload(); };
@@ -385,6 +388,7 @@ async function render() {
     const node = await fn(param);
     if (tok !== renderTok || !node) return;
     labelTables(node);
+    if (name === 'call' && S.call && S.call.id === param && !S.call.stageEl) S.call.stageEl = $('.stage', main);   // keep the live video when the call page is redrawn
     main.replaceChildren(node);
     if (changed) window.scrollTo(0, 0);
     const mount = S.onMount; S.onMount = null; if (mount) mount();
@@ -449,6 +453,23 @@ function connectWS() {
   ws.onclose = () => { if (S.user && S.ws === ws) setTimeout(() => { if (S.user) connectWS(); }, 2500); };
 }
 /* reload onto a new version as soon as it is live (never in the middle of a call) */
+/* the refresh button (phones and the home-screen app): fresh data for this page, and the newest version of
+   Telecare when one is out. It never reloads during a video visit, so the call keeps going. */
+async function refreshApp() {
+  const b = $('#refreshBtn'); if (!b || b.classList.contains('spin')) return;
+  b.classList.add('spin');
+  try {
+    const hl = await fetch('/api/health', { cache: 'no-store' }).then(r => r.json()).catch(() => null);
+    if (hl && hl.build && S.build && hl.build !== S.build && !S.call) { toast('Updating Telecare to the latest version…'); setTimeout(() => location.reload(), 600); return; }
+    if (!S.ws || S.ws.readyState > 1) connectWS();
+    S.meta = await api('/meta');
+    await refreshSummary();
+    S.lastRoute = null;
+    await render();
+    toast(hl ? 'Up to date' : 'You seem to be offline. Showing what was loaded.', !hl);
+  } catch (e) { toast(e.message || 'Could not refresh', true); }
+  finally { setTimeout(() => b.classList.remove('spin'), 300); }
+}
 function newVersionCheck(build) {
   if (!S.build) { S.build = build; return; }
   if (build === S.build) return;

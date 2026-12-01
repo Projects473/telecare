@@ -60,9 +60,34 @@ function fileField(id, label, help) {
   return `<div class="field"><label for="${id}">${esc(label)}</label><label class="dropzone" for="${id}"><span class="ico">${ic('upload', 18)}</span><span class="dz-t" id="${id}_t">Choose a PDF or photo</span><span class="small faint">${esc(help || 'PDF, JPG, PNG or HEIC, up to 8 MB')}</span></label><input id="${id}" type="file" accept="${DOC_ACCEPT}" class="sr-file"></div>`;
 }
 function bindFileField(root, id) {
-  const inp = root.querySelector('#' + id), t = root.querySelector('#' + id + '_t');
-  inp.onchange = () => { const f = inp.files[0]; t.textContent = f ? f.name + ' (' + fmtSize(f.size) + ')' : 'Choose a PDF or photo'; inp.closest('.field').querySelector('.dropzone').classList.toggle('has', !!f); };
+  const inp = root.querySelector('#' + id), t = root.querySelector('#' + id + '_t'), field = inp.closest('.field');
+  let box = null, url = null;
+  inp.onchange = () => {
+    const f = inp.files[0];
+    t.textContent = f ? 'Choose a different file' : 'Choose a PDF or photo';
+    field.querySelector('.dropzone').classList.toggle('has', !!f);
+    if (box) { box.remove(); box = null; } if (url) { URL.revokeObjectURL(url); url = null; }
+    if (!f) return;
+    /* preview what was chosen, before anything is uploaded */
+    const isImg = /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name), isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+    box = h(`<div class="fpreview"><div class="fp-thumb">${ic(isImg ? 'camera' : 'doc', 22)}</div><div class="fp-main"><b>${esc(f.name)}</b><span class="small muted">${isPdf ? 'PDF' : isImg ? 'Photo' : 'File'} · ${fmtSize(f.size)} · not uploaded yet</span>
+      <div class="row" style="gap:8px;margin-top:6px"></div></div></div>`);
+    const thumb = box.querySelector('.fp-thumb'), acts = box.querySelector('.row');
+    acts.append(btn('Preview', 'btn-ghost btn-sm', () => openFileViewer(null, f.name, { title: 'Preview: ' + f.name, blob: f, mime: f.type, local: true }), 'expand'),
+      btn('Remove', 'btn-ghost btn-sm', () => { inp.value = ''; inp.onchange(); }, 'x'));
+    field.after(box);
+    if (isImg) { url = URL.createObjectURL(f); const im = new Image(); im.alt = ''; im.onload = () => thumb.replaceChildren(im); im.src = url; }
+    else if (isPdf) pdfThumb(f).then(c => { if (c) thumb.replaceChildren(c); }).catch(() => {});
+  };
   return () => inp.files[0] || null;
+}
+async function pdfThumb(blob) {
+  if (!pdfjsLib) { pdfjsLib = await import('/vendor/pdfjs/pdf.min.js'); pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.js'; }
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false, standardFontDataUrl: '/vendor/pdfjs/standard_fonts/' }).promise;
+  const page = await pdf.getPage(1), base = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: 160 / base.width });
+  const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+  await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+  return c;
 }
 
 /* ======================= sign in, register, one-time links ======================= */
@@ -1530,7 +1555,7 @@ async function savePdf(url, name) {
 /* phones: show the PDF inside Telecare with a Close button, and Save or share through the phone's own share sheet */
 let pdfjsLib = null;
 async function openPdfViewer(url, fallbackName) { return openFileViewer(url, fallbackName, { title: 'Health file', mime: 'application/pdf' }); }
-async function openFileViewer(url, fallbackName, { title, mime } = {}) {
+async function openFileViewer(url, fallbackName, { title, mime, blob: given, local } = {}) {
   const v = h(`<div class="pdfview" role="dialog" aria-modal="true" aria-label="${esc(title || 'Document')}">
     <div class="pv-bar"><button type="button" class="pv-close btn btn-ghost btn-sm">${ic('x', 16)}<span>Close</span></button><b class="pv-t">${esc(title || 'Document')}</b><button type="button" class="pv-share btn btn-primary btn-sm" disabled>${ic('download', 16)}<span>Save or share</span></button></div>
     <div class="pv-pages"><div class="pv-msg">Opening…</div></div></div>`);
@@ -1540,13 +1565,20 @@ async function openFileViewer(url, fallbackName, { title, mime } = {}) {
   document.body.append(v); document.body.classList.add('noscroll');
   const pages = v.querySelector('.pv-pages'), msg = v.querySelector('.pv-msg');
   try {
-    const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
-    if (!r.ok) { let m = 'Could not load the PDF'; try { m = (await r.json()).error || m; } catch {} throw new Error(m); }
-    const name = ((r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/) || [])[1] || fallbackName;
-    const type = (r.headers.get('content-type') || mime || '').split(';')[0];
-    const blob = await r.blob(), file = new File([blob], name, { type: type || 'application/octet-stream' });
+    let name = fallbackName, type = (mime || '').split(';')[0], blob = given;
+    if (!blob) {
+      const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+      if (!r.ok) { let m = 'Could not load the file'; try { m = (await r.json()).error || m; } catch {} throw new Error(m); }
+      name = ((r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/) || [])[1] || fallbackName;
+      type = (r.headers.get('content-type') || mime || '').split(';')[0];
+      blob = await r.blob();
+    }
+    if (!type && /\.pdf$/i.test(name)) type = 'application/pdf';
+    if (!type && /\.(jpe?g|png|webp|heic)$/i.test(name)) type = 'image/' + name.split('.').pop().toLowerCase().replace('jpg', 'jpeg');
+    const file = new File([blob], name, { type: type || 'application/octet-stream' });
     if (!title) v.querySelector('.pv-t').textContent = name.replace(/-/g, ' ').replace(/\.pdf$/, '');
     const share = v.querySelector('.pv-share'); share.disabled = false;
+    if (local) share.remove();   // previewing a file from this device: nothing to save yet
     share.onclick = async () => {
       try { if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); return; } } catch (e) { if (e.name === 'AbortError') return; }
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
