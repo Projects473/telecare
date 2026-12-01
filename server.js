@@ -352,7 +352,7 @@ const DESK_DOC_CATS = ['Insurance card (front)', 'Insurance card (back)', 'Gover
 /* ======================================================================
    AUTHENTICATION
    ====================================================================== */
-app.get('/api/health', (req, res) => res.json({ ok: true, build: BUILD, storage: db.mode, encryptedAtRest: db.encrypted, email: mailer.configured ? 'configured' : 'not configured' }));
+app.get('/api/health', (req, res) => res.status(db.isFenced() ? 503 : 200).json({ ok: !db.isFenced(), build: BUILD, storage: db.mode, encryptedAtRest: db.encrypted, email: mailer.configured ? 'configured' : 'not configured' }));
 app.get('/api/directory', (req, res) => {
   res.json({ clinicians: db.filter('users', u => u.role === 'clinician' && activeUser(u)).map(u => ({ id: u.id, name: u.name, specialty: u.specialty, practiceName: practiceName(u.practiceId), consultFee: consultFee(u) })),
     insurers: REF.INSURERS, policy: 'At least 12 characters, with a letter and a number', emailConfigured: mailer.configured, requireCertificates: REQUIRE_CERTS });
@@ -1038,7 +1038,8 @@ app.put('/api/me/history', auth, only('patient'), (req, res) => {
   const BLOOD = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
   const family = (Array.isArray(b.family) ? b.family : []).slice(0, 30).map(x => typeof x === 'string' ? { condition: str(x, 80), relation: '' } : { condition: str(x && x.condition, 80), relation: str(x && x.relation, 40) }).filter(x => x.condition);
   const meds = (Array.isArray(b.meds) ? b.meds : []).slice(0, 30).map(x => ({ name: str(x && x.name, 80), dose: str(x && x.dose, 60), freq: str(x && x.freq, 80) })).filter(x => x.name);
-  const history = { conditions: list(b.conditions, 40, 80), surgeries: str(b.surgeries, 1500), family, familyNotes: str(b.familyNotes, 600),
+  const uniq = arr => { const seen = new Set(); return arr.filter(x => { const k = x.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }); };
+  const history = { conditions: uniq(list(b.conditions, 40, 80)), surgeries: str(b.surgeries, 1500), family, familyNotes: str(b.familyNotes, 600),
     bloodType: BLOOD.includes(b.bloodType) ? b.bloodType : '', meds,
     smoking: ['Never', 'Former', 'Current'].includes(b.smoking) ? b.smoking : '', alcohol: ['None', 'Occasionally', 'Weekly', 'Daily'].includes(b.alcohol) ? b.alcohol : '',
     pregnant: ['No', 'Yes', 'Not sure', ''].includes(b.pregnant) ? b.pregnant : '', notes: str(b.notes, 2000), updatedAt: Date.now() };

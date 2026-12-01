@@ -69,7 +69,10 @@ const mode = DATABASE_URL ? 'postgres' : 'file';
 let db = null;
 let pool = null;
 
-const fresh = () => require('./seed')(id);
+/* DEMO_DATA=false (production): an empty database starts empty. The owner account comes from OWNER_EMAIL;
+   doctors, pharmacies and patients register themselves. Otherwise the fictional demo practice is loaded. */
+const DEMO = process.env.DEMO_DATA !== 'false';
+const fresh = () => DEMO ? require('./seed')(id) : { version: SCHEMA };
 
 /* Bring older data up to the current schema WITHOUT wiping registered users. */
 function migrate(d) {
@@ -190,12 +193,30 @@ async function loadPg() {
     if (r.rows[0].version !== SCHEMA) console.log('Upgrading database to schema v' + SCHEMA + ' (registered users kept).');
     return migrate(unseal(r.rows[0].data));
   }
-  console.log('Empty database: loading demo practice data.');
+  console.log(DEMO ? 'Empty database: loading demo practice data.' : 'Empty database: starting empty (DEMO_DATA=false).');
   return migrate(fresh());
 }
+/* Only ONE copy of Telecare may write the database: the working data lives in memory, so two copies would
+   overwrite each other. The copy that started most recently takes ownership; an older copy that finds it has
+   lost ownership (for example during a deploy, when the new copy starts before the old one stops) stops
+   saving and shuts down, so it can never overwrite the newer copy's data. */
+const INSTANCE = crypto.randomBytes(9).toString('hex');
+let fenced = false;
+async function claimPg() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS telecare_state (id INT PRIMARY KEY, version INT NOT NULL, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+  await pool.query('ALTER TABLE telecare_state ADD COLUMN IF NOT EXISTS owner TEXT');
+  await pool.query('UPDATE telecare_state SET owner = $1 WHERE id = 1', [INSTANCE]);
+}
 async function writePg() {
-  await pool.query(`INSERT INTO telecare_state (id, version, data, updated_at) VALUES (1, $1, $2, now())
-    ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version, data = EXCLUDED.data, updated_at = now()`, [SCHEMA, JSON.stringify(seal(db))]);
+  if (fenced) return;
+  const data = JSON.stringify(seal(db));
+  const r = await pool.query('UPDATE telecare_state SET version = $1, data = $2, updated_at = now() WHERE id = 1 AND owner = $3', [SCHEMA, data, INSTANCE]);
+  if (r.rowCount) return;
+  const ins = await pool.query(`INSERT INTO telecare_state (id, version, data, updated_at, owner) VALUES (1, $1, $2, now(), $3) ON CONFLICT (id) DO NOTHING`, [SCHEMA, data, INSTANCE]);
+  if (ins.rowCount) return;
+  fenced = true;   // another, newer copy owns the data now
+  console.error('Another copy of Telecare has taken over the database. This copy will stop saving and shut down so it cannot overwrite newer data.');
+  setTimeout(() => process.exit(0), 1500).unref();
 }
 
 /* ---------------- write queue (never two writes at once, never a lost change) ---------------- */
@@ -218,6 +239,7 @@ const ready = (async () => {
   if (process.env.RESET_DEMO === 'true') { console.log('RESET_DEMO=true: starting from demo data.'); db = migrate(fresh()); }
   else db = mode === 'postgres' ? await loadPg() : loadFile();
   if (mode === 'postgres' && !pool) pool = makePool();
+  if (mode === 'postgres') await claimPg();
   // demo files bundled with fresh seed data (sample certificates)
   if (db._blobs) { for (const b of db._blobs) await putBlob(b.id, b.data); delete db._blobs; }
   await persist();
@@ -225,7 +247,7 @@ const ready = (async () => {
 })();
 
 const api = {
-  id, save, flush, ready, mode, encrypted: !!KEY, putBlob, getBlob, delBlob,
+  id, save, flush, ready, mode, encrypted: !!KEY, putBlob, getBlob, delBlob, isFenced: () => fenced, demo: DEMO,
   verifyAudit: () => verifyAudit(db.audit),
   all: c => db[c],
   get: (c, i) => db[c].find(x => x.id === i),

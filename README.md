@@ -82,6 +82,7 @@ To reset to the demo data, stop the server and delete the `data/` folder.
 | `TURN_CREDENTIALS_URL` | for video on mobile data | A Metered TURN credentials URL, `https://YOURAPP.metered.live/api/v1/turn/credentials?apiKey=KEY` (free account, 20 GB a month). Lets calls connect when either side is on mobile data or a strict network |
 | `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` | optional | Any fixed TURN server instead. For real patients, use a relay under a BAA |
 | `REQUIRE_CERTIFICATES` | at launch | `true` makes the council or pharmacy registration number and certificate upload required. Leave unset during the beta (they are optional) |
+| `DEMO_DATA` | production | `false` makes an empty database start empty instead of loading the fictional demo practice. Always `false` in production |
 | `SAMPLE_DATA` | optional | Beta: new patients, and doctors and pharmacies when approved, get made-up sample data so their dashboards are not empty (existing empty accounts get it once at startup). Set to `false` to turn off |
 | `REQUIRE_MFA` | optional | `off`, `staff` or `all`. Use `staff` for any pilot |
 | `PUBLIC_URL` | optional | Your public address, used in email links. Render's address is used automatically |
@@ -142,6 +143,13 @@ The doctor previews everything and ticks what to add. How the import behaves:
 
 Before connecting a real system, sign a data-sharing agreement (and a BAA where HIPAA applies) with its owner.
 
+## Going live
+
+See [deploy/LAUNCH-GUIDE.md](deploy/LAUNCH-GUIDE.md) for production hosting (Render HIPAA workspace, or everything on
+AWS) and [deploy/RUNBOOK.md](deploy/RUNBOOK.md) for running it. Only **one copy** of the app may run against a database:
+the working data lives in memory, so a second copy would overwrite the first. A copy that finds a newer copy has taken
+over the database stops saving and shuts down.
+
 ## Verifying doctors and pharmacies
 
 1. A doctor registers with their Grenada Medical and Dental Council number and uploads a
@@ -162,6 +170,9 @@ telecare-platform/
 ├── mailer.js       privacy-safe email (Brevo API or SMTP)
 ├── video.js        video providers: LiveKit access passes, Daily rooms and tokens
 ├── fhir.js         HL7 FHIR R4: API for connected systems, patient consent, import into charts
+├── filepdf.js      the health file as a PDF
+├── Dockerfile      container image for AWS
+├── deploy/         production launch guide, runbook, Render and AWS (Terraform) setups
 ├── security.js     passwords, two-step verification, rate limits, security headers
 ├── db.js           storage (PostgreSQL or file), encryption at rest, encrypted file store, audit hash chain
 ├── seed.js         fictional demo data

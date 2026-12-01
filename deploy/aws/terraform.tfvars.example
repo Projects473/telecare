@@ -1,0 +1,17 @@
+# Copy this file to terraform.tfvars and fill it in. terraform.tfvars is ignored by git; never upload it.
+
+domain_name = "telecaregrenada.com"
+owner_email = "ghosten@savvytechllc.net"
+owner_name  = "Greg Hosten"
+alert_email = "ghosten@savvytechllc.net"
+github_repo = "Projects473/telecare"
+
+# Option B: your own video server on AWS
+video_mode = "selfhost"
+
+# Option B2: LiveKit Cloud video instead (needs LiveKit's Scale plan and their BAA)
+# video_mode        = "cloud"
+# livekit_cloud_url = "wss://telecare-xxxx.livekit.cloud"
+# Set the key and secret in your terminal, not in this file:
+#   export TF_VAR_livekit_cloud_api_key=...
+#   export TF_VAR_livekit_cloud_api_secret=...

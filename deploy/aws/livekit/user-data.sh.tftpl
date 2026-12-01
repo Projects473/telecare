@@ -1,0 +1,127 @@
+#!/bin/bash
+# Sets up the LiveKit video server on first boot: Docker, automatic security updates, LiveKit, its relay (TURN),
+# Redis, and Caddy for HTTPS certificates. Secrets are read from AWS Secrets Manager, never written into this file.
+set -euo pipefail
+exec > >(tee /var/log/livekit-setup.log) 2>&1
+
+dnf -y upgrade --security || true
+dnf -y install docker dnf-automatic python3
+systemctl enable --now docker
+
+# install security updates automatically every day
+sed -i 's/^upgrade_type.*/upgrade_type = security/; s/^apply_updates.*/apply_updates = yes/' /etc/dnf/automatic.conf
+systemctl enable --now dnf-automatic.timer
+
+mkdir -p /usr/local/lib/docker/cli-plugins
+curl -fsSL https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-x86_64 -o /usr/local/lib/docker/cli-plugins/docker-compose
+chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+
+mkdir -p /opt/livekit/caddy_data
+cd /opt/livekit
+SECRET_JSON=$(aws secretsmanager get-secret-value --region ${region} --secret-id ${secret_arn} --query SecretString --output text)
+LK_KEY=$(printf '%s' "$SECRET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
+LK_SECRET=$(printf '%s' "$SECRET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["secret"])')
+
+umask 077
+cat > livekit.yaml <<EOF
+port: 7880
+bind_addresses:
+  - "127.0.0.1"
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 60000
+  use_external_ip: true
+  enable_loopback_candidate: false
+redis:
+  address: 127.0.0.1:6379
+turn:
+  enabled: true
+  domain: ${turn_host}
+  tls_port: 5349
+  udp_port: 3478
+  external_tls: true
+room:
+  empty_timeout: 300
+  max_participants: 6
+logging:
+  level: info
+keys:
+  $LK_KEY: $LK_SECRET
+EOF
+umask 022
+
+cat > caddy.yaml <<'EOF'
+logging:
+  logs:
+    default:
+      level: INFO
+storage:
+  module: file_system
+  root: /data
+apps:
+  tls:
+    certificates:
+      automate:
+        - ${video_host}
+        - ${turn_host}
+  layer4:
+    servers:
+      main:
+        listen: [":443"]
+        routes:
+          - match:
+              - tls:
+                  sni: ["${turn_host}"]
+            handle:
+              - handler: tls
+              - handler: proxy
+                upstreams:
+                  - dial: ["127.0.0.1:5349"]
+          - match:
+              - tls:
+                  sni: ["${video_host}"]
+            handle:
+              - handler: tls
+                connection_policies:
+                  - alpn: ["http/1.1"]
+              - handler: proxy
+                upstreams:
+                  - dial: ["127.0.0.1:7880"]
+EOF
+
+cat > redis.conf <<'EOF'
+bind 127.0.0.1
+protected-mode yes
+port 6379
+EOF
+
+cat > docker-compose.yaml <<'EOF'
+services:
+  caddy:
+    image: livekit/caddyl4
+    command: run --config /etc/caddy.yaml --adapter yaml
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./caddy.yaml:/etc/caddy.yaml:ro
+      - ./caddy_data:/data
+  livekit:
+    image: livekit/livekit-server:v1.9.1
+    command: --config /etc/livekit.yaml
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+  redis:
+    image: redis:7.4-alpine
+    command: redis-server /etc/redis.conf
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./redis.conf:/etc/redis.conf:ro
+EOF
+
+docker compose pull
+docker compose up -d
+echo "LiveKit video server is starting. Certificates are issued once ${video_host} points at this server."

@@ -1062,7 +1062,7 @@ function medsEditor(list) {
 async function openHistoryDialog(onSaved) {
   const { patient: me } = await api('/me/profile');
   const hs = me.history || {};
-  const conds = new Set(hs.conditions || []), meds = (hs.meds || []).map(m => ({ ...m }));
+  const conds = new Set((hs.conditions || []).filter(c => HIST_CONDITIONS.includes(c))), meds = (hs.meds || []).map(m => ({ ...m }));   // others live in the "Anything else" box
   const fam = (hs.family || []).map(f => ({ ...f }));
   const alSt = { none: !!me.noKnownAllergies, items: (me.allergies || []).filter(a => a.source === 'Reported by patient').map(a => ({ name: a.name, type: a.type || (MED_ALLERGIES.includes(a.name) ? 'medicine' : FOOD_ALLERGIES.includes(a.name) ? 'food' : 'other') })) };
   const fromDoctor = (me.allergies || []).filter(a => a.source !== 'Reported by patient');
@@ -1109,14 +1109,16 @@ async function openHistoryDialog(onSaved) {
   };
   modal({ title: 'My medical history', body, wide: true, actions: [{ label: 'Cancel' }, { label: 'Save', kind: 'btn-primary', icon: 'check', onClick: async el => {
     const other = val(el, '#hx_co').split(',').map(x => x.trim()).filter(Boolean);
-    const data = { bloodType: $('#hx_bt', el).value, conditions: [...conds, ...other], meds: meds.filter(m => (m.name || '').trim()), family: fam.filter(f => f.condition), familyNotes: val(el, '#hx_fn'),
+    const data = { bloodType: $('#hx_bt', el).value, conditions: uniqueCI([...conds, ...other]), meds: meds.filter(m => (m.name || '').trim()), family: fam.filter(f => f.condition), familyNotes: val(el, '#hx_fn'),
       surgeries: val(el, '#hx_su'), smoking: $('#hx_sm', el).value, alcohol: $('#hx_al', el).value, pregnant: female ? $('#hx_pg', el).value : '', notes: val(el, '#hx_no'),
       allergies: alSt.items, noKnownAllergies: alSt.none };
     try { await api('/me/history', { method: 'PUT', body: data }); toast('Medical history saved. Your doctors can see it.'); onSaved ? onSaved() : render(); } catch (e) { toast(e.message, true); return false; }
   } }] });
 }
+/* the same name once, whatever its capital letters */
+function uniqueCI(list) { const seen = new Set(); return (list || []).filter(x => { const k = String(x).trim().toLowerCase(); if (!k || seen.has(k)) return false; seen.add(k); return true; }); }
 function historySummaryHtml(p, { forDoctor } = {}) {
-  const hs = p.history || {};
+  const hs = { ...(p.history || {}) }; hs.conditions = uniqueCI(hs.conditions);
   const rows = [];
   const kv = (k, v) => v ? rows.push(`<div class="kv"><span>${esc(k)}</span><b>${v}</b></div>`) : 0;
   kv('Blood type', hs.bloodType ? `<span class="pill accent">${esc(hs.bloodType)}</span>` : '<span class="faint">Not known</span>');

@@ -1,0 +1,57 @@
+# Options A and A2: Telecare on Render's HIPAA-enabled workspace (Scale plan), with Neon (Scale plan),
+# LiveKit Cloud (Scale plan or startup programme) and Amazon SES for email, each under a signed BAA.
+#
+# This is a SEPARATE production service. The beta keeps running from render.yaml in the free workspace.
+# To use it: in the HIPAA workspace choose New > Blueprint, point it at the repository, and set the
+# blueprint path to deploy/render/render.production.yaml. Values marked sync: false are entered by you.
+
+services:
+  - type: web
+    name: telecare-production
+    runtime: node
+    region: virginia           # US East, closest to Grenada
+    plan: standard             # about 1 CPU and 2 GB
+    numInstances: 1            # exactly one: Telecare keeps working data in memory (see LAUNCH-GUIDE.md)
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DEMO_DATA
+        value: "false"         # start empty: no fictional demo practice
+      - key: SAMPLE_DATA
+        value: "false"         # no made-up sample records for new accounts
+      - key: REQUIRE_CERTIFICATES
+        value: "true"          # doctors and pharmacies must upload registration documents
+      - key: REQUIRE_MFA
+        value: staff           # two-step sign-in for everyone except patients ("all" to include patients)
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATA_ENCRYPTION_KEY
+        generateValue: true    # COPY IT TO A PASSWORD MANAGER after the first deploy: without it the data cannot be read
+      - key: DATABASE_URL
+        sync: false            # Neon production project (Scale plan, HIPAA enabled), pooled connection string
+      - key: PUBLIC_URL
+        sync: false            # e.g. https://telecaregrenada.com
+      - key: OWNER_EMAIL
+        sync: false
+      - key: OWNER_NAME
+        sync: false
+      - key: LIVEKIT_URL
+        sync: false            # wss://<your production project>.livekit.cloud
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: SMTP_HOST
+        value: email-smtp.us-east-1.amazonaws.com
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false            # Amazon SES SMTP user name
+      - key: SMTP_PASS
+        sync: false            # Amazon SES SMTP password
+      - key: MAIL_FROM
+        sync: false            # e.g. Telecare Grenada <no-reply@telecaregrenada.com>

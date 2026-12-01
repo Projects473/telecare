@@ -85,7 +85,7 @@ module.exports = function filePdf(F, { forDoctor, baseUrl } = {}) {
   if (hs.updatedAt) {
     section('Medical history (reported by the patient)');
     kv('Blood type', hs.bloodType || 'Not known');
-    kv('Illnesses', (hs.conditions || []).join(', '));
+    kv('Illnesses', [...new Map((hs.conditions || []).map(c => [String(c).trim().toLowerCase(), c])).values()].join(', '));
     kv('Family history', [...(hs.family || []).map(f => f.condition + (f.relation ? ' (' + f.relation.toLowerCase() + ')' : '')), hs.familyNotes].filter(Boolean).join('; '));
     kv('Operations', hs.surgeries); kv('Smoking', hs.smoking); kv('Alcohol', hs.alcohol); kv('Pregnant', hs.pregnant); kv('Notes', hs.notes);
     text('Last updated ' + date(hs.updatedAt), { color: MUTED, size: 8.5 });
