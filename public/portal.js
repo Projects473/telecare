@@ -941,10 +941,10 @@ function showSecret(s, secret, fhirBase, tokenUrl) {
   modal({ title: 'Credentials for ' + s.name, body: b, actions: [{ label: 'Copy secret', icon: 'doc', onClick: async () => { try { await navigator.clipboard.writeText(secret); toast('Secret copied'); } catch { toast('Select the secret and copy it', true); } return false; } }, { label: 'Done', kind: 'btn-primary' }] });
 }
 function systemDialog(s) {
-  const b = h(`<form novalidate><div class="field"><label for="sy_n">System name</label><input id="sy_n" maxlength="100" placeholder="For example: Grenada General Hospital EHR" value="${esc(s ? s.name : '')}"></div>
-    <div class="frow"><div class="field"><label for="sy_o">Organisation</label><input id="sy_o" maxlength="120" placeholder="Ministry of Health" value="${esc(s ? s.organization : '')}"></div>
-    <div class="field"><label for="sy_c">Technical contact</label><input id="sy_c" maxlength="160" placeholder="Name and email" value="${esc(s ? s.contact : '')}"></div></div>
-    <div class="field"><label for="sy_p">Why it needs access (shown to patients)</label><input id="sy_p" maxlength="300" placeholder="For example: so hospital doctors can see your Telecare visits" value="${esc(s ? s.purpose : '')}"></div>
+  const b = h(`<form novalidate><div class="field"><label for="sy_n">System name</label><input type="text" id="sy_n" maxlength="100" placeholder="For example: Grenada General Hospital EHR" value="${esc(s ? s.name : '')}"></div>
+    <div class="frow"><div class="field"><label for="sy_o">Organisation</label><input type="text" id="sy_o" maxlength="120" placeholder="Ministry of Health" value="${esc(s ? s.organization : '')}"></div>
+    <div class="field"><label for="sy_c">Technical contact</label><input type="text" id="sy_c" maxlength="160" placeholder="Name and email" value="${esc(s ? s.contact : '')}"></div></div>
+    <div class="field"><label for="sy_p">Why it needs access (shown to patients)</label><input type="text" id="sy_p" maxlength="300" placeholder="For example: so hospital doctors can see your Telecare visits" value="${esc(s ? s.purpose : '')}"></div>
     <h4 style="margin:16px 0 6px">Importing from this system (optional)</h4>
     <div class="field"><label for="sy_u">Its FHIR address</label><input id="sy_u" type="url" maxlength="300" placeholder="https://ehr.example.gd/fhir/R4" value="${esc(s ? s.importUrl : '')}"></div>
     <div class="field"><label for="sy_t">Access token it gave you${s && s.hasImportToken ? ' (saved; leave blank to keep it)' : ''}</label><input id="sy_t" type="password" autocomplete="off" maxlength="4000" placeholder="Bearer token for reading its records"></div></form>`);
@@ -979,3 +979,542 @@ async function connectedSystemsCard() {
   c.append(b);
   return c;
 }
+
+/* ======================= v5.18: SMARTER BOOKING, HOME VISITS, MEDICAL HISTORY ======================= */
+const BLOOD_TYPES = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+const MED_ALLERGIES = ['Penicillin', 'Amoxicillin', 'Sulfa drugs', 'Aspirin', 'Ibuprofen / NSAIDs', 'Codeine / opioids', 'Cephalosporins', 'Latex'];
+const FOOD_ALLERGIES = ['Peanuts', 'Tree nuts', 'Shellfish', 'Fish', 'Eggs', 'Milk', 'Soy', 'Wheat / gluten'];
+const HIST_CONDITIONS = ['Diabetes', 'High blood pressure', 'Asthma', 'Heart disease', 'Stroke', 'High cholesterol', 'Kidney disease', 'Liver disease', 'Sickle cell disease', 'Thyroid disease', 'Cancer', 'HIV', 'Epilepsy / seizures', 'Depression or anxiety', 'Arthritis', 'Glaucoma', 'Tuberculosis'];
+const FAMILY_CONDITIONS = ['Diabetes', 'High blood pressure', 'Heart disease', 'Stroke', 'Cancer', 'Sickle cell disease', 'Kidney disease', 'Glaucoma', 'Asthma', 'Mental illness', 'High cholesterol'];
+const RELATIONS = ['Mother', 'Father', 'Sister', 'Brother', 'Grandmother', 'Grandfather', 'Aunt', 'Uncle', 'Child'];
+const ageFromDob = dob => { if (!dob) return null; const d = new Date(dob), n = new Date(); let a = n.getFullYear() - d.getFullYear(); if (n < new Date(n.getFullYear(), d.getMonth(), d.getDate())) a--; return a >= 0 && a < 130 ? a : null; };
+const ageText = (age, unit) => age == null ? '' : age + ' ' + (unit === 'months' ? (age === 1 ? 'month' : 'months') : (age === 1 ? 'year' : 'years'));
+
+/* tick-box chips; state is a Set of names */
+function chipPicker(names, set, onChange) {
+  const w = h('<div class="chips"></div>');
+  names.forEach(n => { const c = h(`<button type="button" class="chipbtn ${set.has(n) ? 'on' : ''}" aria-pressed="${set.has(n)}">${esc(n)}</button>`);
+    c.onclick = () => { set.has(n) ? set.delete(n) : set.add(n); c.classList.toggle('on', set.has(n)); c.setAttribute('aria-pressed', set.has(n)); onChange && onChange(); }; w.append(c); });
+  return w;
+}
+/* allergies: common medicines and foods, plus anything else; state = { none, items: [{ name, type }] } */
+function allergyPicker(st) {
+  const w = h(`<div class="allergypick"><label class="switch" style="margin-bottom:10px"><input type="checkbox" ${st.none ? 'checked' : ''}><span class="sl"></span><span><b>No known allergies</b></span></label><div class="ap-body"></div></div>`);
+  const body = w.querySelector('.ap-body');
+  const draw = () => {
+    body.innerHTML = ''; body.hidden = st.none;
+    const pick = type => { const set = new Set(st.items.filter(i => i.type === type).map(i => i.name));
+      return chipPicker(type === 'medicine' ? MED_ALLERGIES : FOOD_ALLERGIES, set, () => { const L = type === 'medicine' ? MED_ALLERGIES : FOOD_ALLERGIES; st.items = st.items.filter(i => !L.includes(i.name)).concat([...set].map(n => ({ name: n, type }))); }); };
+    body.append(h('<div class="lbl">Medicines</div>'), pick('medicine'), h('<div class="lbl" style="margin-top:10px">Foods</div>'), pick('food'));
+    const others = st.items.filter(i => !MED_ALLERGIES.includes(i.name) && !FOOD_ALLERGIES.includes(i.name));
+    const ol = h(`<div class="chips" style="margin-top:10px">${others.map(o => `<span class="chipbtn on">${esc(o.name)} <button type="button" class="x" data-n="${esc(o.name)}" aria-label="Remove ${esc(o.name)}">×</button></span>`).join('')}</div>`);
+    ol.querySelectorAll('.x').forEach(x => x.onclick = () => { st.items = st.items.filter(i => i.name !== x.dataset.n); draw(); });
+    const add = h(`<div class="row" style="margin-top:10px;gap:8px"><input type="text" maxlength="80" placeholder="Something else (for example: bee stings, iodine)" aria-label="Other allergy" style="flex:1;min-width:0"><button type="button" class="btn btn-ghost btn-sm">Add</button></div>`);
+    const doAdd = () => { const v = add.querySelector('input').value.trim(); if (!v) return; if (!st.items.some(i => i.name.toLowerCase() === v.toLowerCase())) st.items.push({ name: v, type: 'other' }); draw(); };
+    add.querySelector('button').onclick = doAdd; add.querySelector('input').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); doAdd(); } };
+    body.append(ol, add);
+  };
+  w.querySelector('input').onchange = e => { st.none = e.target.checked; if (st.none) st.items = []; draw(); };
+  draw();
+  return w;
+}
+/* rows of medicines: [{ name, dose, freq }] */
+function medsEditor(list) {
+  const w = h('<div class="medsed"></div>');
+  const draw = () => {
+    w.innerHTML = '';
+    list.forEach((m, i) => { const r = h(`<div class="frow medrow"><input type="text" maxlength="80" placeholder="Medicine" aria-label="Medicine" value="${esc(m.name)}"><input type="text" maxlength="60" placeholder="Dose (e.g. 500 mg)" aria-label="Dose" value="${esc(m.dose || '')}"><input type="text" maxlength="80" placeholder="How often" aria-label="How often" value="${esc(m.freq || '')}"><button type="button" class="icon-btn" aria-label="Remove">${ic('x', 15)}</button></div>`);
+      const [n, d, f] = r.querySelectorAll('input'); n.oninput = () => m.name = n.value; d.oninput = () => m.dose = d.value; f.oninput = () => m.freq = f.value;
+      r.querySelector('button').onclick = () => { list.splice(i, 1); draw(); }; w.append(r); });
+    w.append(btn('Add a medicine', 'btn-ghost btn-sm', () => { list.push({ name: '', dose: '', freq: '' }); draw(); setTimeout(() => { const ins = w.querySelectorAll('.medrow input'); if (ins.length) ins[ins.length - 3].focus(); }, 0); }, 'plus'));
+  };
+  draw();
+  return w;
+}
+
+/* ---------- medical history (patient) ---------- */
+async function openHistoryDialog(onSaved) {
+  const { patient: me } = await api('/me/profile');
+  const hs = me.history || {};
+  const conds = new Set(hs.conditions || []), meds = (hs.meds || []).map(m => ({ ...m }));
+  const fam = (hs.family || []).map(f => ({ ...f }));
+  const alSt = { none: !!me.noKnownAllergies, items: (me.allergies || []).filter(a => a.source === 'Reported by patient').map(a => ({ name: a.name, type: a.type || (MED_ALLERGIES.includes(a.name) ? 'medicine' : FOOD_ALLERGIES.includes(a.name) ? 'food' : 'other') })) };
+  const fromDoctor = (me.allergies || []).filter(a => a.source !== 'Reported by patient');
+  const female = /^f/i.test(me.sex || '');
+  const body = h(`<form class="histform" novalidate>
+    <div class="sec"><h4>Blood type</h4><div class="field" style="max-width:240px;margin:0"><label for="hx_bt" class="sr">Blood type</label><select id="hx_bt"><option value="">I don't know</option>${BLOOD_TYPES.map(b => `<option ${hs.bloodType === b ? 'selected' : ''}>${b}</option>`).join('')}</select></div>
+      <p class="small faint" style="margin-top:6px">Check a blood donor card, a pregnancy record or a past lab report. Your doctor can order a blood typing test if you are not sure.</p></div>
+    <div class="sec"><h4>Illnesses you have or have had</h4><div data-cond></div><div class="field" style="margin-top:10px"><label for="hx_co">Anything else</label><input type="text" id="hx_co" maxlength="200" placeholder="Separate with commas" value="${esc((hs.conditions || []).filter(c => !HIST_CONDITIONS.includes(c)).join(', '))}"></div></div>
+    <div class="sec"><h4>Medicines you take now</h4><p class="small muted" style="margin-bottom:8px">Include vitamins, herbal and bush remedies, inhalers and contraception.</p><div data-meds></div></div>
+    <div class="sec"><h4>Allergies</h4>${fromDoctor.length ? `<p class="small muted" style="margin-bottom:8px">On file from your doctor: ${fromDoctor.map(a => esc(a.name)).join(', ')}.</p>` : ''}<div data-al></div></div>
+    <div class="sec"><h4>Family history</h4><p class="small muted" style="margin-bottom:8px">Illnesses your parents, brothers, sisters or grandparents have had.</p><div data-fam></div>
+      <div class="field" style="margin-top:10px"><label for="hx_fn">Other family history</label><input type="text" id="hx_fn" maxlength="600" value="${esc(hs.familyNotes || '')}"></div></div>
+    <div class="sec"><h4>Operations and hospital stays</h4><textarea id="hx_su" rows="2" maxlength="1500" placeholder="For example: appendix removed 2015, caesarean 2019" aria-label="Operations and hospital stays">${esc(hs.surgeries || '')}</textarea></div>
+    <div class="sec"><h4>Lifestyle</h4><div class="frow"><div class="field" style="margin:0"><label for="hx_sm">Smoking</label><select id="hx_sm"><option value="">Choose</option>${['Never', 'Former', 'Current'].map(x => `<option ${hs.smoking === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+      <div class="field" style="margin:0"><label for="hx_al">Alcohol</label><select id="hx_al"><option value="">Choose</option>${['None', 'Occasionally', 'Weekly', 'Daily'].map(x => `<option ${hs.alcohol === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+      ${female ? `<div class="field" style="margin:0"><label for="hx_pg">Pregnant now</label><select id="hx_pg">${['', 'No', 'Yes', 'Not sure'].map(x => `<option value="${x}" ${hs.pregnant === x ? 'selected' : ''}>${x || 'Choose'}</option>`).join('')}</select></div>` : ''}</div></div>
+    <div class="sec"><h4>Anything else your doctor should know</h4><textarea id="hx_no" rows="2" maxlength="2000" aria-label="Notes">${esc(hs.notes || '')}</textarea></div>
+    <div class="sec"><h4>Past records</h4><p class="small muted" style="margin-bottom:8px">Upload old reports, discharge letters or test results (PDF or photos). They go to your Documents and your doctors can open them.</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap"><input type="file" id="hx_up" accept="application/pdf,image/*" multiple aria-label="Upload past records"></div><div class="small" data-upl style="margin-top:6px"></div></div>
+  </form>`);
+  body.querySelector('[data-cond]').append(chipPicker(HIST_CONDITIONS, conds));
+  body.querySelector('[data-meds]').append(medsEditor(meds));
+  body.querySelector('[data-al]').append(allergyPicker(alSt));
+  const famBox = body.querySelector('[data-fam]');
+  const drawFam = () => {
+    famBox.innerHTML = '';
+    fam.forEach((f, i) => { const r = h(`<div class="frow medrow"><select aria-label="Illness"><option value="">Illness</option>${[...new Set([...FAMILY_CONDITIONS, f.condition].filter(Boolean))].map(c => `<option ${f.condition === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select><select aria-label="Who"><option value="">Who</option>${RELATIONS.map(x => `<option ${f.relation === x ? 'selected' : ''}>${x}</option>`).join('')}</select><button type="button" class="icon-btn" aria-label="Remove">${ic('x', 15)}</button></div>`);
+      const [c, rl] = r.querySelectorAll('select'); c.onchange = () => f.condition = c.value; rl.onchange = () => f.relation = rl.value;
+      r.querySelector('button').onclick = () => { fam.splice(i, 1); drawFam(); }; famBox.append(r); });
+    famBox.append(btn('Add family history', 'btn-ghost btn-sm', () => { fam.push({ condition: '', relation: '' }); drawFam(); }, 'plus'));
+  };
+  drawFam();
+  const up = body.querySelector('#hx_up'), upl = body.querySelector('[data-upl]');
+  up.onchange = async () => {
+    for (const f of up.files) {
+      if (f.size > 8 * 1024 * 1024) { toast(f.name + ' is over 8 MB', true); continue; }
+      upl.append(h(`<div data-f>${ic('upload', 13)} ${esc(f.name)}: uploading…</div>`));
+      const line = upl.lastElementChild;
+      try { const r = await fetch('/api/documents?category=' + encodeURIComponent('Previous medical records') + '&filename=' + encodeURIComponent(f.name), { method: 'POST', body: f, credentials: 'same-origin' });
+        if (!r.ok) throw new Error((await r.json()).error); line.innerHTML = ic('check', 13) + ' ' + esc(f.name) + ': uploaded'; }
+      catch (e) { line.innerHTML = ic('alert', 13) + ' ' + esc(f.name) + ': ' + esc(e.message || 'could not upload'); }
+    }
+    up.value = '';
+  };
+  modal({ title: 'My medical history', body, wide: true, actions: [{ label: 'Cancel' }, { label: 'Save', kind: 'btn-primary', icon: 'check', onClick: async el => {
+    const other = val(el, '#hx_co').split(',').map(x => x.trim()).filter(Boolean);
+    const data = { bloodType: $('#hx_bt', el).value, conditions: [...conds, ...other], meds: meds.filter(m => (m.name || '').trim()), family: fam.filter(f => f.condition), familyNotes: val(el, '#hx_fn'),
+      surgeries: val(el, '#hx_su'), smoking: $('#hx_sm', el).value, alcohol: $('#hx_al', el).value, pregnant: female ? $('#hx_pg', el).value : '', notes: val(el, '#hx_no'),
+      allergies: alSt.items, noKnownAllergies: alSt.none };
+    try { await api('/me/history', { method: 'PUT', body: data }); toast('Medical history saved. Your doctors can see it.'); onSaved ? onSaved() : render(); } catch (e) { toast(e.message, true); return false; }
+  } }] });
+}
+function historySummaryHtml(p, { forDoctor } = {}) {
+  const hs = p.history || {};
+  const rows = [];
+  const kv = (k, v) => v ? rows.push(`<div class="kv"><span>${esc(k)}</span><b>${v}</b></div>`) : 0;
+  kv('Blood type', hs.bloodType ? `<span class="pill accent">${esc(hs.bloodType)}</span>` : '<span class="faint">Not known</span>');
+  kv('Illnesses', (hs.conditions || []).length ? esc(hs.conditions.join(', ')) : '');
+  kv('Medicines', (hs.meds || []).length ? hs.meds.map(m => esc([m.name, m.dose, m.freq].filter(Boolean).join(' '))).join('<br>') : '');
+  kv('Family history', (hs.family || []).length || hs.familyNotes ? [...(hs.family || []).map(f => esc(f.condition + (f.relation ? ' (' + f.relation.toLowerCase() + ')' : ''))), hs.familyNotes ? esc(hs.familyNotes) : ''].filter(Boolean).join('<br>') : '');
+  kv('Operations', hs.surgeries ? esc(hs.surgeries) : '');
+  kv('Smoking', hs.smoking ? esc(hs.smoking) : ''); kv('Alcohol', hs.alcohol ? esc(hs.alcohol) : ''); kv('Pregnant', hs.pregnant ? esc(hs.pregnant) : '');
+  kv('Notes', hs.notes ? esc(hs.notes) : '');
+  if (!hs.updatedAt) return `<p class="muted">${forDoctor ? 'The patient has not filled in their medical history yet.' : 'Add your blood type, illnesses, medicines, allergies and family history so every doctor you see has it.'}</p>`;
+  return rows.join('') + `<p class="small faint" style="margin-top:8px">${forDoctor ? 'Reported by the patient, ' : 'Last updated '}${fmtDate(hs.updatedAt)}</p>`;
+}
+const _pvHealth = PV.health;
+PV.health = async tab => {
+  const page = await _pvHealth(tab);
+  try {
+    const { patient: me } = await api('/me/profile', { bg: true });
+    const c = card('My medical history', h(`<div class="card-body">${historySummaryHtml(me)}</div>`), btn(me.history && me.history.updatedAt ? 'Update' : 'Add my history', 'btn-primary btn-sm', () => openHistoryDialog(), 'doc'));
+    c.classList.add('histcard');
+    const head = page.querySelector('.page-head, .phead, header') || page.firstElementChild;
+    head.after(c);
+  } catch {}
+  return page;
+};
+
+/* ---------- booking ---------- */
+const BOOK_CATS = [
+  { c: 'Cough / cold / breathing', d: 'Sore throat, cough, congestion, wheeze', spec: /pulmon|respir|family|general|internal/i },
+  { c: 'Fever / pain / headache', d: 'Fever, aches, headache, body pain', spec: /family|general|internal/i },
+  { c: 'Stomach / digestion', d: 'Nausea, vomiting, diarrhoea, stomach pain', spec: /gastro|family|general|internal/i },
+  { c: 'Skin / rash', d: 'Rash, itching, spots, wounds, infections', spec: /dermat/i, photo: true },
+  { c: 'Eye / ear / nose / throat', d: 'Red eye, earache, sinus, tonsils', spec: /ophthalm|\bent\b|otolaryng|ear, nose/i, photo: true },
+  { c: 'Injury / sprain / wound', d: 'Falls, sprains, cuts, burns, bites', spec: /orthop|sport|emergenc|surg/i, photo: true },
+  { c: 'Urinary / sexual health', d: 'Burning, frequency, discharge, STI concerns', spec: /urolog|sexual|family|general/i },
+  { c: "Women's health / pregnancy", d: 'Periods, pregnancy, contraception, menopause', spec: /obstet|gyn|women/i },
+  { c: 'Mental health / stress', d: 'Low mood, anxiety, sleep, stress', spec: /psychiat|psycholog|mental/i },
+  { c: 'Chronic condition / refill', d: 'Diabetes, blood pressure, asthma, repeat prescriptions', spec: /internal|endocrin|cardio|family/i },
+  { c: 'Something else', d: 'Any other concern', spec: /family|general|internal/i }
+];
+/* triage: each question may mark answers as an emergency (red) or as needing care today (urg) */
+const T = (q, a, o = {}) => ({ q, a, ...o });
+const TRIAGE_COMMON = [
+  T('How long has this been going on?', ['Less than a day', '1 to 3 days', '4 to 7 days', 'More than a week', 'Months or longer']),
+  T('How bad is it right now?', ['Mild, I can do my usual things', 'Moderate, it gets in the way', 'Severe, I can hardly cope'], { urg: ['Severe, I can hardly cope'] })
+];
+const TRIAGE = {
+  'Cough / cold / breathing': [
+    T('Do you have chest pain, or are you struggling to breathe or speak in full sentences?', ['No', 'Yes'], { red: ['Yes'] }),
+    T('Are your lips or face turning blue or grey?', ['No', 'Yes'], { red: ['Yes'] }),
+    T('Do you have a fever?', ['No', 'Yes, under 39°C', 'Yes, 39°C or higher', 'I have not checked']),
+    T('Are you coughing up blood?', ['No', 'Yes'], { urg: ['Yes'] }),
+    T('Do you have asthma or COPD, and are you using your reliever inhaler more than usual?', ['I do not have asthma or COPD', 'No', 'Yes'], { urg: ['Yes'] })],
+  'Fever / pain / headache': [
+    T('Where is it mainly?', ['Head', 'Back or joints', 'Chest', 'Stomach', 'All over / fever']),
+    T('Is this the worst headache of your life, or did it start suddenly like a thunderclap?', ['No', 'Yes'], { red: ['Yes'], show: B => B.answers['Where is it mainly?'] === 'Head' }),
+    T('Do you have a stiff neck, confusion, or a rash that does not fade when pressed with a glass?', ['No', 'Yes'], { red: ['Yes'] }),
+    T('Is the chest pain crushing or spreading to your arm, jaw or back?', ['No', 'Yes'], { red: ['Yes'], show: B => B.answers['Where is it mainly?'] === 'Chest' }),
+    T('Any bleeding gums or nose, black stools, or a fever with severe body and joint pain (dengue or chikungunya signs)?', ['No', 'Yes'], { urg: ['Yes'] }),
+    T('What is your highest temperature?', ['No fever', 'Under 38°C', '38 to 39°C', '39°C or higher', 'I have not checked'])],
+  'Stomach / digestion': [
+    T('Any blood in your vomit or stool, or black, tarry stools?', ['No', 'Yes'], { red: ['Yes'] }),
+    T('Is the pain severe and constant, or is your stomach hard and very tender?', ['No', 'Yes'], { urg: ['Yes'] }),
+    T('Are you able to keep fluids down?', ['Yes', 'Only small sips', 'No, I vomit everything'], { urg: ['No, I vomit everything'] }),
+    T('Have you passed urine in the last 8 hours?', ['Yes', 'No'], { urg: ['No'] }),
+    T('How many times have you had diarrhoea today?', ['None', '1 to 3', '4 to 6', 'More than 6'])],
+  'Skin / rash': [
+    T('Is your face, lips, tongue or throat swelling, or are you having trouble breathing?', ['No', 'Yes'], { red: ['Yes'] }),
+    T('Is the area spreading quickly, hot and red, or do you have a fever?', ['No', 'Yes'], { urg: ['Yes'] }),
+    T('Is there blistering or skin peeling over a large area, or sores in the mouth or eyes?', ['No', 'Yes'], { red: ['Yes'] }),
+    T('Did it start after a new medicine, food, soap or plant?', ['No', 'Yes', 'Not sure']),
+    T('Is it itchy?', ['No', 'A little', 'Very'])],
+  'Eye / ear / nose / throat': [
+    T('Has your vision suddenly changed or gone, or was there an injury or chemical in the eye?', ['No', 'Yes'], { red: ['Yes'] }),
+    T('Are you unable to swallow your saliva, or is your voice muffled with drooling?', ['No', 'Yes'], { red: ['Yes'] }),
+    T('Do you have a fever?', ['No', 'Yes', 'I have not checked']),
+    T('Is there discharge from the eye or ear?', ['No', 'Yes'])],
+  'Injury / sprain / wound': [
+    T('Is there heavy bleeding that will not stop with firm pressure, a bone showing, or a head injury with vomiting or confusion?', ['No', 'Yes'], { red: ['Yes'] }),
+    T('Can you put weight on it or use it?', ['Yes', 'With pain', 'Not at all'], { urg: ['Not at all'] }),
+    T('Was it an animal or human bite, or a deep or dirty cut?', ['No', 'Yes'], { urg: ['Yes'] }),
+    T('When was your last tetanus shot?', ['Within 5 years', 'Within 10 years', 'More than 10 years ago', 'I do not know'])],
+  'Urinary / sexual health': [
+    T('Do you have pain in your side or back with a fever or shaking chills?', ['No', 'Yes'], { urg: ['Yes'] }),
+    T('Is there blood in your urine?', ['No', 'Yes']),
+    T('Do you have burning or need to pass urine often?', ['No', 'Yes']),
+    T('Any unusual discharge, sores or a possible exposure to a sexually transmitted infection?', ['No', 'Yes', 'Prefer to discuss with the doctor'])],
+  "Women's health / pregnancy": [
+    T('Are you pregnant, or could you be?', ['No', 'Yes', 'Not sure']),
+    T('Do you have heavy bleeding (soaking a pad an hour) or severe pain in your lower stomach?', ['No', 'Yes'], { red: ['Yes'] }),
+    T('If pregnant: any severe headache, blurred vision, swelling of face or hands, or fewer baby movements?', ['Not pregnant', 'No', 'Yes'], { red: ['Yes'], show: B => B.answers['Are you pregnant, or could you be?'] !== 'No' }),
+    T('What is this mainly about?', ['Periods', 'Pregnancy', 'Contraception', 'Menopause', 'Something else'])],
+  'Mental health / stress': [
+    T('Are you having thoughts of harming yourself or ending your life?', ['No', 'Yes'], { red: ['Yes'], crisis: true }),
+    T('Are you worried you might harm someone else?', ['No', 'Yes'], { red: ['Yes'], crisis: true }),
+    T('Over the last two weeks, how often have you felt down, depressed or hopeless?', ['Not at all', 'Several days', 'More than half the days', 'Nearly every day']),
+    T('How is your sleep?', ['Normal', 'Some trouble', 'Very poor'])],
+  'Chronic condition / refill': [
+    T('Which condition is this about?', ['Diabetes', 'High blood pressure', 'Asthma or COPD', 'Heart condition', 'Other']),
+    T('Have you had a blood sugar below 4 with shaking or confusion, or above 20?', ['No', 'Yes', 'I do not check'], { urg: ['Yes'], show: B => B.answers['Which condition is this about?'] === 'Diabetes' }),
+    T('Has your blood pressure been above 180/110 with headache, chest pain or blurred vision?', ['No', 'Yes', 'I do not check'], { red: ['Yes'], show: B => B.answers['Which condition is this about?'] === 'High blood pressure' }),
+    T('Is this to continue a medicine you already take?', ['Yes', 'No']),
+    T('Will you run out of your medicine in the next 3 days?', ['No', 'Yes'], { urg: ['Yes'] }),
+    T('Any new symptoms since your last visit?', ['No, stable', 'Yes, some'])],
+  'Something else': [
+    T('How much is it affecting your daily life?', ['A little', 'Moderately', 'A lot'])]
+};
+/* extra questions by age and sex of the person the visit is for */
+const TRIAGE_AGE = B => {
+  const yrs = B.who.ageUnit === 'months' ? (B.who.age || 0) / 12 : B.who.age;
+  const out = [];
+  if (yrs != null && yrs < 0.25) out.push(T('Does your baby have a temperature of 38°C or higher?', ['No', 'Yes', 'I have not checked'], { red: ['Yes'] }));
+  if (yrs != null && yrs < 12) out.push(T('Is your child unusually sleepy, floppy or hard to wake?', ['No', 'Yes'], { red: ['Yes'] }),
+    T('Is your child drinking, and passing urine or having wet nappies?', ['Yes, as usual', 'Less than usual', 'No wet nappy or urine in 8 hours or more'], { urg: ['No wet nappy or urine in 8 hours or more'] }));
+  if (yrs != null && yrs >= 65) out.push(T('Any new confusion, a fall, or trouble walking that is not normal for you?', ['No', 'Yes'], { urg: ['Yes'] }));
+  const female = /^f/i.test(B.who.self ? (B.me.sex || '') : (B.who.sex || ''));
+  if (female && yrs != null && yrs >= 12 && yrs <= 55 && B.cat !== "Women's health / pregnancy") out.push(T('Is there any chance of pregnancy?', ['No', 'Yes', 'Not sure']));
+  return out;
+};
+const RED_TEXT = /(chest pain|can'?t breathe|cannot breathe|short(ness)? of breath|difficulty breathing|numb|slurred|passing out|faint|suicid|kill myself|end my life|severe bleeding|unconscious|stroke|seizure|fitting|overdose|blue lips)/i;
+
+PV.book = async () => {
+  if (!S.booking || S.booking.done || !S.booking.v2) S.booking = { v2: true, step: 1, cat: '', reason: '', answers: {}, triage: 'routine', summary: '', who: { self: true, age: null, ageUnit: 'years' }, photos: [],
+    allergies: null, currentMeds: '', visitType: 'Video visit', clinicianId: null, start: null, day: null, homeAddress: '', homeNotes: '' };
+  const [{ booked }, { patient }] = await Promise.all([api('/availability'), api('/me/profile')]);
+  const B = S.booking; B.booked = booked; B.me = patient;
+  if (B.who.self && B.who.age == null) B.who.age = ageFromDob(patient.dob);
+  if (!B.homeAddress) B.homeAddress = patient.address || '';
+  if (!B.allergies) B.allergies = { none: !!patient.noKnownAllergies, items: (patient.allergies || []).map(a => ({ name: a.name, type: a.type || (MED_ALLERGIES.includes(a.name) ? 'medicine' : FOOD_ALLERGIES.includes(a.name) ? 'food' : 'other'), onFile: true })) };
+  if (!B.currentMeds && patient.history && patient.history.meds) B.currentMeds = patient.history.meds.map(m => [m.name, m.dose, m.freq].filter(Boolean).join(' ')).join('; ');
+  const box = h('<div class="card card-pad"></div>');
+  const w = wrap(pageHead('New visit', 'Schedule a visit', 'Tell us what is wrong, answer a few questions, then choose a video or home visit.', [h('<a class="btn btn-ghost" href="#/visits">Cancel</a>')]), box);
+  drawBooking(box);
+  return w;
+};
+const bookFree = (day, booked, clinicianId, kind) => {
+  const out = [], home = kind === 'Home visit', from = home ? 9 * 60 : 12 * 60, to = home ? 16 * 60 : 19 * 60 + 30, len = home ? 60 : 30;
+  for (let m = from; m <= to; m += 30) {
+    const d = new Date(day); d.setHours(0, 0, 0, 0); d.setMinutes(m); const t = d.getTime();
+    if (t < Date.now() + (home ? 3 * 36e5 : 20 * 6e4)) continue;
+    if ((booked || []).some(b => b.clinicianId === clinicianId && t < b.start + Math.max(30, b.duration || 20) * 6e4 && b.start < t + len * 6e4)) continue;
+    out.push(t);
+  }
+  return out;
+};
+const earliestFor = (B, id) => { const t0 = startOfDay(new Date()); for (let d = 0; d < 14; d++) { const dt = new Date(t0); dt.setDate(t0.getDate() + d); const s = bookFree(dt, B.booked, id, B.visitType); if (s.length) return s[0]; } return null; };
+/* the best doctor for this concern: matching specialty first (children to a paediatrician), then the soonest free time */
+function suggestDoctor(B) {
+  const cat = BOOK_CATS.find(x => x.c === B.cat) || BOOK_CATS[BOOK_CATS.length - 1];
+  const yrs = B.who.ageUnit === 'months' ? (B.who.age || 0) / 12 : B.who.age;
+  const pool = S.meta.clinicians.filter(c => B.visitType !== 'Home visit' || (c.home && c.home.offered));
+  const tests = [...(yrs != null && yrs < 16 ? [/paediatric|pediatric|child/i] : []), cat.spec, /family|general/i];
+  for (const re of tests) {
+    const m = pool.filter(c => re.test(c.specialty || '')).map(c => ({ c, t: earliestFor(B, c.id) })).filter(x => x.t).sort((a, b) => a.t - b.t);
+    if (m.length) { const spec = m[0].c.specialty || 'Doctor';
+      const why = re === tests[0] && yrs != null && yrs < 16 && /paed|pedi|child/i.test(spec) ? 'A children\'s doctor, for a ' + ageText(B.who.age, B.who.ageUnit) + ' old'
+        : re === cat.spec && !/family|general|internal/i.test(spec) ? spec + ' matches ' + B.cat.toLowerCase() : 'Earliest available ' + spec.toLowerCase() + ' doctor for ' + B.cat.toLowerCase();
+      return { doc: m[0].c, at: m[0].t, why }; }
+  }
+  const any = pool.map(c => ({ c, t: earliestFor(B, c.id) })).filter(x => x.t).sort((a, b) => a.t - b.t)[0];
+  return any ? { doc: any.c, at: any.t, why: 'Earliest available doctor' } : null;
+}
+
+function drawBooking(box) {
+  const B = S.booking; box.innerHTML = '';
+  const labels = ['About you', 'Check-in', 'Doctor & time', 'Review'];
+  const steps = h('<div class="steps"></div>');
+  labels.forEach((l, i) => { const n = i + 1; steps.append(h(`<div class="step ${n === B.step ? 'on' : n < B.step ? 'done' : ''}"><span class="n">${n < B.step ? ic('check', 13) : n}</span>${l}</div>`)); if (i < labels.length - 1) steps.append(h('<span class="ln"></span>')); });
+  if (B.step <= 4) box.append(steps);
+  const nav = (backFn, nextLabel, nextFn, disabled) => {
+    const r = h('<div class="navrow"></div>');
+    r.append(backFn ? btn('Back', 'btn-ghost', backFn) : h('<span></span>'));
+    if (nextFn) { const n = btn(nextLabel, 'btn-primary', nextFn); n.disabled = !!disabled; n.id = 'bkNext'; r.append(n); }
+    return r;
+  };
+  const step = n => { B.step = n; drawBooking(box); box.scrollIntoView({ block: 'start', behavior: 'smooth' }); };
+  const forName = () => B.who.self ? 'you' : (B.who.name || 'them');
+
+  /* ---- 1. who, what, photos ---- */
+  if (B.step === 1) {
+    const who = h(`<div><h2>Who is this visit for?</h2><div class="seg" style="max-width:420px;margin:12px 0"><button type="button" data-w="me" class="${B.who.self ? 'on' : ''}">Me</button><button type="button" data-w="other" class="${B.who.self ? '' : 'on'}">Someone in my care</button></div><div data-wd></div></div>`);
+    const wd = who.querySelector('[data-wd]');
+    const drawWho = () => {
+      wd.innerHTML = '';
+      if (B.who.self) {
+        const known = ageFromDob(B.me.dob);
+        wd.append(known != null ? h(`<p class="muted small">Age <b>${known}</b>${B.me.sex ? ' · ' + esc(B.me.sex) : ''}, from your profile.</p>`)
+          : h(`<div class="frow" style="max-width:420px"><div class="field" style="margin:0"><label for="bk_age">Your age</label><input id="bk_age" type="number" min="0" max="120" inputmode="numeric" value="${B.who.age ?? ''}"></div></div>`));
+        const a = wd.querySelector('#bk_age'); if (a) a.oninput = () => { B.who.age = a.value === '' ? null : Number(a.value); B.who.ageUnit = 'years'; };
+      } else {
+        wd.append(h(`<div><div class="frow"><div class="field" style="margin:0"><label for="bk_wn">Their name</label><input type="text" id="bk_wn" maxlength="80" value="${esc(B.who.name || '')}"></div>
+          <div class="field" style="margin:0"><label for="bk_wr">They are my</label><select id="bk_wr">${['Child', 'Parent', 'Spouse or partner', 'Other family', 'Someone I care for'].map(x => `<option ${B.who.relation === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div></div>
+          <div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="bk_wa">Age</label><div class="row" style="gap:8px"><input id="bk_wa" type="number" min="0" max="120" inputmode="numeric" style="max-width:110px" value="${B.who.age ?? ''}"><select id="bk_wu" aria-label="Age in"><option value="years" ${B.who.ageUnit !== 'months' ? 'selected' : ''}>years</option><option value="months" ${B.who.ageUnit === 'months' ? 'selected' : ''}>months (babies)</option></select></div></div>
+          <div class="field" style="margin:0"><label for="bk_ws">Sex</label><select id="bk_ws"><option value="">Choose</option>${['Female', 'Male'].map(x => `<option ${B.who.sex === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div></div>
+          <p class="small faint" style="margin-top:6px">The visit is booked on your account and you will join it with them. For a child under 18, a parent or guardian should be present.</p></div>`));
+        wd.querySelector('#bk_wn').oninput = e => B.who.name = e.target.value; wd.querySelector('#bk_wr').onchange = e => B.who.relation = e.target.value;
+        wd.querySelector('#bk_wa').oninput = e => B.who.age = e.target.value === '' ? null : Number(e.target.value); wd.querySelector('#bk_wu').onchange = e => B.who.ageUnit = e.target.value;
+        wd.querySelector('#bk_ws').onchange = e => B.who.sex = e.target.value;
+        if (!B.who.relation) B.who.relation = 'Child';
+      }
+    };
+    who.querySelectorAll('[data-w]').forEach(b => b.onclick = () => { const self = b.dataset.w === 'me'; if (self === B.who.self) return; B.who = self ? { self: true, age: ageFromDob(B.me.dob), ageUnit: 'years' } : { self: false, name: '', relation: 'Child', age: null, ageUnit: 'years', sex: '' };
+      if (!self) B.allergies = { none: false, items: [] }; else { B.allergies = null; S.booking = B; return render(); } who.querySelectorAll('[data-w]').forEach(x => x.classList.toggle('on', x === b)); drawWho(); });
+    drawWho();
+    box.append(who, h(`<h2 style="margin-top:22px">What would you like help with?</h2>`));
+    const opts = h('<div class="opts" style="margin-top:14px"></div>');
+    BOOK_CATS.forEach(({ c, d }) => { const o = h(`<button type="button" class="opt ${B.cat === c ? 'on' : ''}"><b>${esc(c)}</b><span>${esc(d)}</span></button>`); o.onclick = () => { B.cat = c; $$('.opt', opts).forEach(x => x.classList.remove('on')); o.classList.add('on'); $('#bkNext').disabled = false; drawPhotoHint(); }; opts.append(o); });
+    box.append(opts);
+    const f = h(`<div class="field" style="margin-top:16px"><label for="bk_reason">Describe it in your own words</label><textarea id="bk_reason" rows="3" placeholder="For example: sore throat and cough since Monday, worse at night">${esc(B.reason)}</textarea></div>`);
+    f.querySelector('textarea').oninput = e => B.reason = e.target.value;
+    box.append(f);
+    /* photos of the problem */
+    const ph = h(`<div class="field photos" style="margin-top:6px"><label>Photos <span class="faint" style="font-weight:500">(optional, up to 4)</span></label><p class="small muted" data-hint style="margin:2px 0 8px"></p>
+      <div class="thumbs"></div><label class="btn btn-ghost btn-sm" style="margin-top:8px;cursor:pointer">${ic('camera', 16)}<span>Add a photo</span><input type="file" accept="image/*" multiple hidden></label></div>`);
+    const hint = ph.querySelector('[data-hint]');
+    const drawPhotoHint = () => { const cat = BOOK_CATS.find(x => x.c === B.cat); hint.textContent = cat && cat.photo ? 'A clear photo helps a lot for this. Use good light, and include something for size, like a coin.' : 'Add a photo if it shows the problem, for example a rash, swelling or a wound.'; };
+    drawPhotoHint();
+    const thumbs = ph.querySelector('.thumbs');
+    const drawThumbs = () => { thumbs.innerHTML = ''; B.photos.forEach((p, i) => { const t = h(`<div class="thumb"><img alt="Photo ${i + 1}" src="${p.preview}"><button type="button" class="x" aria-label="Remove photo">×</button>${p.uploading ? '<span class="busy">Uploading…</span>' : ''}</div>`);
+      t.querySelector('.x').onclick = async () => { B.photos.splice(i, 1); drawThumbs(); if (p.id) api('/documents/' + p.id, { method: 'DELETE', bg: true }).catch(() => {}); }; thumbs.append(t); }); };
+    drawThumbs();
+    ph.querySelector('input').onchange = async e => {
+      for (const file of [...e.target.files]) {
+        if (B.photos.length >= 4) { toast('You can add up to 4 photos', true); break; }
+        if (file.size > 8 * 1024 * 1024) { toast(file.name + ' is over 8 MB', true); continue; }
+        const p = { preview: URL.createObjectURL(file), uploading: true }; B.photos.push(p); drawThumbs();
+        try { const r = await fetch('/api/documents?category=' + encodeURIComponent('Symptom photo') + '&filename=' + encodeURIComponent(file.name || 'photo.jpg'), { method: 'POST', body: file, credentials: 'same-origin' });
+          const j = await r.json(); if (!r.ok) throw new Error(j.error); p.id = j.document.id; }
+        catch (x) { B.photos.splice(B.photos.indexOf(p), 1); toast(x.message || 'Could not upload the photo', true); }
+        p.uploading = false; drawThumbs();
+      }
+      e.target.value = '';
+    };
+    box.append(ph);
+    box.append(nav(null, 'Continue', () => {
+      if (!B.who.self && !String(B.who.name || '').trim()) return toast('Enter their name', true);
+      if (!B.who.self && (B.who.age == null || isNaN(B.who.age))) return toast('Enter their age', true);
+      if (B.photos.some(p => p.uploading)) return toast('Wait for the photos to finish uploading', true);
+      B.answers = {}; B.triage = 'routine'; step(2);
+    }, !B.cat));
+  }
+
+  /* ---- 2. triage, allergies, medicines ---- */
+  if (B.step === 2) {
+    box.append(h(`<div><h2>${ic('spark', 18)} A few questions about ${B.who.self ? 'how you feel' : esc(B.who.name)}</h2><p class="muted small" style="margin-top:4px">Your answers go to the doctor before the visit. This check-in is automated and is not a diagnosis.</p></div>`));
+    const chat = h('<div class="chat"></div>'); box.append(chat);
+    const alertBox = h('<div></div>'); box.append(alertBox);
+    const after = h('<div></div>'); box.append(after);
+    const bot = (t, cb) => { if (!chat.isConnected) return; chat.append(h(`<div class="cmsg bot"><div class="w">Check-in assistant</div>${t}</div>`)); setTimeout(() => cb && chat.isConnected && cb(), 340); };
+    const me = t => chat.append(h(`<div class="cmsg me">${esc(t)}</div>`));
+    const emergency = crisis => {
+      B.triage = 'emergency';
+      bot(crisis ? 'Thank you for telling me. You deserve support right now, and this needs more help than a booked visit can give.' : 'Based on your answers, this may need emergency care rather than a booked visit.', () => {
+        alertBox.append(h(`<div class="callout crit" style="margin-top:12px">${ic('alert', 20)}<div>${crisis
+          ? '<b>Please get help now.</b> Call <b>911</b> or go to the nearest Accident &amp; Emergency department. If you can, stay with someone you trust and tell them how you feel.'
+          : '<b>Please get emergency care now.</b> Call <b>911</b> or go to the nearest Accident &amp; Emergency department. Do not wait for an appointment.'}</div></div>`));
+        after.append(nav(() => step(1), 'I understand', () => { S.booking = null; go('home'); }));
+      });
+    };
+    const qs = [...TRIAGE_COMMON, ...TRIAGE_AGE(B), ...(TRIAGE[B.cat] || [])];
+    let i = 0;
+    const ask = () => {
+      while (i < qs.length && qs[i].show && !qs[i].show(B)) i++;
+      if (i >= qs.length) return extras();
+      const Q = qs[i];
+      bot(esc(Q.q), () => {
+        const rep = h('<div class="replies"></div>');
+        Q.a.forEach(a => { const b = h(`<button type="button" class="reply">${esc(a)}</button>`); b.onclick = () => {
+          rep.remove(); me(a); B.answers[Q.q] = a;
+          if ((Q.red || []).includes(a)) return emergency(Q.crisis);
+          if ((Q.urg || []).includes(a)) B.triage = 'urgent';
+          i++; ask(); }; rep.append(b); });
+        chat.append(rep);
+      });
+    };
+    const extras = () => {
+      bot(B.who.self ? 'Last thing: your allergies and the medicines you take. Tick everything that applies.' : 'Last thing: does ' + esc(B.who.name) + ' have any allergies, and what medicines do they take?', () => {
+        const panel = h(`<div class="card-pad bkpanel"><h3>Allergies</h3><p class="small muted" style="margin:2px 0 10px">Common medicine and food allergies.${B.allergies.items.some(x => x.onFile) ? ' Ones already on your record are ticked.' : ''}</p><div data-al></div>
+          <h3 style="margin-top:18px">Medicines ${B.who.self ? 'you take' : 'they take'} now</h3><div class="field" style="margin-top:6px"><label for="bk_meds" class="sr">Current medicines</label><textarea id="bk_meds" rows="2" maxlength="600" placeholder="Name, dose and how often. Include vitamins and herbal remedies. Write 'none' if none.">${esc(B.currentMeds)}</textarea></div>
+          ${B.who.self ? `<p class="small muted" style="margin-top:8px">${B.me.history && B.me.history.updatedAt ? 'Your medical history is on file.' : 'Your medical history is not on file yet.'} <a href="#" data-hx>${B.me.history && B.me.history.updatedAt ? 'Review it' : 'Add blood type, illnesses and family history'}</a> (optional).</p>` : ''}</div>`);
+        panel.querySelector('[data-al]').append(allergyPicker(B.allergies));
+        panel.querySelector('#bk_meds').oninput = e => B.currentMeds = e.target.value;
+        const hx = panel.querySelector('[data-hx]'); if (hx) hx.onclick = e => { e.preventDefault(); openHistoryDialog(async () => { B.me = (await api('/me/profile')).patient; closeModal(); }); };
+        after.append(panel);
+        if (B.triage === 'urgent') after.append(h(`<div class="callout warn" style="margin-top:12px">${ic('clock', 18)}<div><b>This should be looked at today.</b> We will show the earliest times first. If it gets worse before the visit, call 911 or go to A&amp;E.</div></div>`));
+        after.append(nav(() => step(1), 'Choose doctor and time', () => {
+          if (!B.allergies.none && !B.allergies.items.length) return toast('Tick any allergies, or choose "No known allergies"', true);
+          const txt = Object.entries(B.answers).map(([q, a]) => q.replace(/\?$/, '') + ': ' + a + '.').join(' ');
+          const al = B.allergies.none ? 'No known allergies.' : 'Allergies: ' + B.allergies.items.map(x => x.name).join(', ') + '.';
+          B.summary = (B.who.self ? '' : 'For ' + B.who.name + ' (' + (B.who.relation || '').toLowerCase() + ', ' + ageText(B.who.age, B.who.ageUnit) + '). ') + B.cat + (B.reason.trim() ? ': ' + B.reason.trim() : '') + '. ' + txt + ' ' + al + (B.currentMeds.trim() ? ' Medicines: ' + B.currentMeds.trim() + '.' : '') + (B.photos.length ? ' ' + B.photos.length + ' photo(s) attached.' : '');
+          B.clinicianId = null; B.start = null; step(3);
+        }));
+      });
+    };
+    bot(`Thanks. You chose <b>${esc(B.cat.toLowerCase())}</b>${B.who.self ? '' : ' for <b>' + esc(B.who.name) + '</b>'}.`, () => {
+      if (B.reason.trim()) me(B.reason.trim());
+      if (RED_TEXT.test(B.reason)) return emergency(/suicid|kill myself|end my life|overdose/i.test(B.reason));
+      ask();
+    });
+  }
+
+  /* ---- 3. visit type, doctor, time ---- */
+  if (B.step === 3) {
+    const homeDocs = S.meta.clinicians.filter(c => c.home && c.home.offered);
+    box.append(h('<h2>How would you like to be seen?</h2>'));
+    const vt = h(`<div class="opts two" style="margin-top:12px">
+      <button type="button" class="opt ${B.visitType === 'Video visit' ? 'on' : ''}" data-v="Video visit"><b>${ic('video', 16)} Video visit</b><span>From your phone or computer. Noon to 8 pm.</span></button>
+      <button type="button" class="opt ${B.visitType === 'Home visit' ? 'on' : ''}" data-v="Home visit" ${homeDocs.length ? '' : 'disabled'}><b>${ic('home', 16)} Home visit</b><span>${homeDocs.length ? 'A doctor comes to you. 9 am to 5 pm, call-out fee applies.' : 'No doctors offer home visits yet.'}</span></button></div>`);
+    vt.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { if (b.disabled || B.visitType === b.dataset.v) return; B.visitType = b.dataset.v; B.clinicianId = null; B.start = null; drawBooking(box); });
+    box.append(vt);
+    if (B.visitType === 'Home visit') {
+      const hf = h(`<div class="frow" style="margin-top:14px"><div class="field" style="margin:0"><label for="bk_ha">Address for the visit</label><input type="text" id="bk_ha" maxlength="300" value="${esc(B.homeAddress)}" placeholder="House, street, village, parish"></div>
+        <div class="field" style="margin:0"><label for="bk_hn">Directions or landmarks</label><input type="text" id="bk_hn" maxlength="300" value="${esc(B.homeNotes)}" placeholder="For example: blue house after the church"></div></div>`);
+      hf.querySelector('#bk_ha').oninput = e => B.homeAddress = e.target.value; hf.querySelector('#bk_hn').oninput = e => B.homeNotes = e.target.value;
+      box.append(hf);
+    }
+    const sug = suggestDoctor(B);
+    const pref = S.meta.clinicians.find(c => c.id === S.meta.primaryClinicianId && (B.visitType !== 'Home visit' || (c.home && c.home.offered)));
+    if (!B.clinicianId) B.clinicianId = sug ? sug.doc.id : pref ? pref.id : null;
+    box.append(h(`<h2 style="margin-top:22px">Choose your doctor</h2>`));
+    const cards = h('<div class="docpick"></div>');
+    const docCard = (c, tag, why, at) => {
+      const fee = (c.consultFee || 0) + (B.visitType === 'Home visit' && c.home ? c.home.amount : 0);
+      const el = h(`<button type="button" class="docopt ${B.clinicianId === c.id ? 'on' : ''}"><span class="av"></span><span class="main"><span class="tag">${tag}</span><b>${esc(c.name)}</b><span class="small muted">${esc(c.specialty || 'Doctor')}${c.practiceName ? ' · ' + esc(c.practiceName) : ''}</span>
+        ${why ? `<span class="small why">${ic('spark', 12)} ${esc(why)}</span>` : ''}<span class="small">${at ? 'Earliest: <b>' + esc(dayLabel(at)) + ', ' + fmtTime(at) + '</b> · ' : ''}${money(fee)}${B.visitType === 'Home visit' ? ' incl. call-out' : ''}</span></span></button>`);
+      el.querySelector('.av').replaceWith(avatarEl(c));
+      el.onclick = () => { B.clinicianId = c.id; B.start = null; drawBooking(box); };
+      return el;
+    };
+    if (sug) cards.append(docCard(sug.doc, sug.doc.id === S.meta.primaryClinicianId ? 'Suggested · your preferred doctor' : 'Suggested for this concern', sug.why, sug.at));
+    if (pref && (!sug || pref.id !== sug.doc.id)) cards.append(docCard(pref, 'Your preferred doctor', '', earliestFor(B, pref.id)));
+    box.append(cards);
+    const pool = S.meta.clinicians.filter(c => B.visitType !== 'Home visit' || (c.home && c.home.offered));
+    const team = S.meta.careTeamIds || [];
+    const sel = h(`<div class="field" style="max-width:520px;margin-top:12px"><label for="bk_cl">Or choose any doctor</label><select id="bk_cl">${pool.map(c => `<option value="${c.id}" ${c.id === B.clinicianId ? 'selected' : ''}>${esc(c.name)} · ${esc(c.specialty || 'Doctor')}${c.consultFee != null ? ' · ' + money(c.consultFee) : ''}</option>`).join('')}</select>
+      ${B.clinicianId && !team.includes(B.clinicianId) ? '<p class="small muted" style="margin-top:6px">This doctor will be able to see your health record so they can treat you. You can remove them later in Privacy &amp; security.</p>' : ''}</div>`);
+    sel.querySelector('select').onchange = e => { B.clinicianId = e.target.value; B.start = null; drawBooking(box); };
+    box.append(sel);
+    const cl = pool.find(c => c.id === B.clinicianId);
+    if (B.visitType === 'Home visit' && cl && cl.home && cl.home.area) box.append(h(`<p class="small muted">${esc(cl.name)} visits: ${esc(cl.home.area)}</p>`));
+    box.append(h(`<h3 style="margin-top:18px">Pick a time</h3>`));
+    const days = h('<div class="days" style="margin-top:10px"></div>');
+    const today = startOfDay(new Date());
+    const dayList = []; for (let d = 0; d < 14 && dayList.length < 7; d++) { const dt = new Date(today); dt.setDate(today.getDate() + d); const sl = B.clinicianId ? bookFree(dt, B.booked, B.clinicianId, B.visitType) : []; if (sl.length) dayList.push({ dt, sl }); }
+    if (!B.day || !dayList.some(x => sameDay(x.dt, B.day))) B.day = dayList[0] ? dayList[0].dt.getTime() : null;
+    dayList.forEach(x => { const b = h(`<button type="button" class="day ${sameDay(x.dt, B.day) ? 'on' : ''}"><small>${x.dt.toLocaleDateString('en-GB', { weekday: 'short' })}</small>${x.dt.getDate()} ${x.dt.toLocaleDateString('en-GB', { month: 'short' })}<small>${x.sl.length} open</small></button>`); b.onclick = () => { B.day = x.dt.getTime(); B.start = null; drawBooking(box); }; days.append(b); });
+    box.append(days);
+    const slotsEl = h('<div class="slots"></div>');
+    const cur = dayList.find(x => sameDay(x.dt, B.day));
+    (cur ? cur.sl : []).forEach(t => { const b = h(`<button type="button" class="slot ${B.start === t ? 'on' : ''}">${fmtTime(t)}</button>`); b.onclick = () => { B.start = t; $$('.slot', slotsEl).forEach(x => x.classList.remove('on')); b.classList.add('on'); $('#bkNext').disabled = false; }; slotsEl.append(b); });
+    if (!dayList.length) box.append(emptyState('No times available', B.clinicianId ? 'Try another doctor or the other visit type.' : 'Choose a doctor.'));
+    box.append(slotsEl);
+    box.append(nav(() => step(2), 'Review', () => { if (B.visitType === 'Home visit' && B.homeAddress.trim().length < 5) return toast('Enter the address for the home visit', true); step(4); }, !B.start));
+  }
+
+  /* ---- 4. review ---- */
+  if (B.step === 4) {
+    const cl = S.meta.clinicians.find(c => c.id === B.clinicianId) || {};
+    const home = B.visitType === 'Home visit';
+    const fee = cl.consultFee != null ? cl.consultFee : S.meta.em['99213'].fee, callout = home && cl.home ? cl.home.amount : 0, self = /self/i.test(B.me.insurer || 'Self-pay');
+    const est = (self ? fee : fee * (100 - S.meta.coveragePct) / 100) + callout;
+    const triagePill = { urgent: '<span class="pill warn">Needs care today</span>', routine: '<span class="pill good">Routine</span>' }[B.triage] || '';
+    box.append(h(`<div><h2>Review and confirm</h2>
+      <div class="grid g2" style="margin-top:14px">
+        <div class="card-pad" style="background:var(--surface-2);border-radius:12px">
+          <div class="kv"><span>Visit for</span><b>${B.who.self ? 'You' + (B.who.age != null ? ', ' + ageText(B.who.age, 'years') : '') : esc(B.who.name) + ' (' + esc((B.who.relation || '').toLowerCase()) + ', ' + esc(ageText(B.who.age, B.who.ageUnit)) + ')'}</b></div>
+          <div class="kv"><span>Doctor</span><b>${esc(cl.name)}</b></div><div class="kv"><span>When</span><b>${esc(dayLabel(B.start))}, ${fmtTime(B.start)}</b></div>
+          <div class="kv"><span>Visit type</span><b>${home ? 'Home visit' : 'Secure video visit'}</b></div>${home ? `<div class="kv"><span>Address</span><b>${esc(B.homeAddress)}</b></div>` : ''}
+          <div class="kv"><span>Reason</span><b>${esc(B.cat)} ${triagePill}</b></div>
+          <div class="kv"><span>Allergies</span><b>${B.allergies.none ? 'None known' : esc(B.allergies.items.map(x => x.name).join(', '))}</b></div>
+          ${B.photos.length ? `<div class="kv"><span>Photos</span><b>${B.photos.length} attached</b></div>` : ''}</div>
+        <div class="card-pad" style="background:var(--surface-2);border-radius:12px">
+          <div class="kv"><span>Insurance</span><b>${esc(B.me.insurer || 'Self-pay')}</b></div>
+          <div class="kv"><span>Consultation fee</span><b>${money(fee)}</b></div>${home ? `<div class="kv"><span>Home visit call-out</span><b>${money(callout)}</b></div>` : ''}
+          <div class="kv"><span>Your estimated cost</span><b style="color:var(--accent-d)">${money(est)}</b></div>
+          <p class="small muted" style="margin-top:6px">${self ? 'You will be billed after the visit.' : 'Your insurer usually covers ' + S.meta.coveragePct + '% of the consultation. '}${home ? 'The call-out fee is paid by you. ' : ''}The final amount depends on the visit.</p></div></div></div>`));
+    box.append(nav(() => step(3), 'Confirm booking', async () => {
+      try {
+        const { appointment } = await api('/appointments', { body: { start: B.start, reason: B.reason.trim() || B.cat, category: B.cat, intake: B.answers, summary: B.summary, triage: B.triage, clinicianId: B.clinicianId,
+          visitType: B.visitType, homeAddress: B.homeAddress, homeNotes: B.homeNotes, forWhom: B.who.self ? { self: true, age: B.who.age, ageUnit: 'years' } : { self: false, name: B.who.name, relation: B.who.relation, age: B.who.age, ageUnit: B.who.ageUnit, sex: B.who.sex },
+          allergies: { none: B.allergies.none, items: B.allergies.items.map(({ name, type }) => ({ name, type })) }, currentMeds: B.currentMeds, photoIds: B.photos.map(p => p.id).filter(Boolean) } });
+        B.created = appointment; B.done = true; B.step = 5; drawBooking(box); refreshSummary();
+      } catch (e) {
+        if (e.status === 409) { toast(e.message, true); const { booked } = await api('/availability'); B.booked = booked; B.start = null; step(3); } else throw e;
+      }
+    }));
+  }
+  if (B.step === 5) {
+    const a = B.created, home = a.visitType === 'Home visit';
+    box.append(h(`<div style="text-align:center;padding:12px 0"><div style="width:62px;height:62px;border-radius:50%;background:var(--good-soft);color:var(--good);display:grid;place-items:center;margin:0 auto 14px">${ic('check', 30)}</div>
+      <h2>You're booked</h2><p class="muted" style="margin-top:6px">${home ? 'Home visit' : 'Video visit'} ${esc(dayLabel(a.start))} at ${fmtTime(a.start)} with ${esc(a.clinician.name)}${home ? ', at ' + esc(a.homeAddress) : ''}. The doctor can see your check-in answers${(a.photos || []).length ? ' and photos' : ''}.</p></div>`));
+    const r = h('<div class="row" style="justify-content:center;flex-wrap:wrap;margin-top:8px"></div>');
+    if (!home) r.append(btn('Check in now', 'btn-primary', () => eCheckIn(a), 'check'));
+    r.append(h('<a class="btn btn-ghost" href="#/visits">Go to my visits</a>'));
+    box.append(r);
+  }
+}
+
+/* doctor: what the patient told us while booking */
+function visitExtrasHtml(a) {
+  const out = [];
+  if (a.triage === 'urgent') out.push(`<div class="callout warn small" style="margin-bottom:10px">${ic('clock', 16)}<div><b>Needs care today</b> according to the check-in answers.</div></div>`);
+  if (a.forWhom && a.forWhom.self === false) out.push(`<div class="kv"><span>Visit for</span><b>${esc(a.forWhom.name)} (${esc((a.forWhom.relation || '').toLowerCase())}, ${esc(ageText(a.forWhom.age, a.forWhom.ageUnit) || 'age not given')}${a.forWhom.sex ? ', ' + esc(a.forWhom.sex.toLowerCase()) : ''})</b></div><div class="small muted" style="margin-bottom:6px">Booked by the account holder, ${esc((a.patient || {}).name || '')}.</div>`);
+  else if (a.forWhom && a.forWhom.age != null) out.push(`<div class="kv"><span>Age given</span><b>${esc(ageText(a.forWhom.age, a.forWhom.ageUnit))}</b></div>`);
+  if (a.visitType === 'Home visit') out.push(`<div class="kv"><span>Home visit at</span><b>${esc(a.homeAddress || '')}</b></div>${a.homeNotes ? `<div class="kv"><span>Directions</span><b>${esc(a.homeNotes)}</b></div>` : ''}`);
+  if (a.reportedAllergies) out.push(`<div class="kv"><span>Allergies reported</span><b>${a.reportedAllergies.none ? 'None known' : esc(a.reportedAllergies.items.map(x => x.name).join(', '))}</b></div>`);
+  if (a.currentMeds) out.push(`<div class="kv"><span>Medicines reported</span><b>${esc(a.currentMeds)}</b></div>`);
+  if ((a.photos || []).length) out.push(`<div class="lbl" style="margin-top:8px">Photos from the patient</div><div class="photogrid">${a.photos.map((p, i) => `<a href="${esc(p.url)}" target="_blank" rel="noopener"><img src="${esc(p.url)}" alt="Patient photo ${i + 1}" loading="lazy"></a>`).join('')}</div>`);
+  return out.length ? `<div class="sec"><h4>From booking</h4>${out.join('')}</div>` : '';
+}
+
+/* doctor: home-visit settings on the fees page */
+const _cvFees = CV.fees;
+CV.fees = async () => {
+  const page = await _cvFees();
+  const { fees } = await api('/fees');
+  const hm = fees.home || { offered: true, amount: 100, area: '' };
+  const c = h(`<div class="card"><div class="card-head"><h3>Home visits</h3><span class="small muted">The call-out fee is added to the consultation and paid by the patient</span></div>
+    <div class="card-body"><label class="switch"><input type="checkbox" id="hv_on" ${hm.offered ? 'checked' : ''}><span class="sl"></span><span><b>I offer home visits</b><br><span class="small muted">Patients can book a home visit with you, 9 am to 5 pm. Each one takes an hour of your schedule.</span></span></label>
+    <div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="hv_fee">Call-out fee (EC$)</label><input id="hv_fee" type="number" min="0" step="5" value="${esc(hm.amount)}"></div>
+    <div class="field" style="margin:0"><label for="hv_area">Areas you cover</label><input type="text" id="hv_area" maxlength="120" value="${esc(hm.area || '')}" placeholder="For example: St. George and St. David"></div></div>
+    <button class="btn btn-primary btn-sm" type="button" style="margin-top:12px">Save home visits</button></div></div>`);
+  c.querySelector('button').onclick = async () => {
+    try { await api('/fees', { method: 'PUT', body: { ...fees, home: { offered: $('#hv_on', c).checked, amount: $('#hv_fee', c).value, area: val(c, '#hv_area') } } }); toast('Home visit settings saved'); S.meta = await api('/meta'); } catch (e) { toast(e.message, true); }
+  };
+  const form = page.querySelector('form.stack'); if (form) form.after(c), c.style.marginTop = '16px'; else page.append(c);
+  return page;
+};

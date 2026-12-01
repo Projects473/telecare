@@ -171,14 +171,31 @@ module.exports = function setupFhir(ctx) {
       period: { start: iso(a.start), end: iso(a.completedAt || (a.start && a.duration ? a.start + a.duration * 6e4 : undefined)) },
       reasonCode: [a.reason && { text: a.reason }, ...((a.dx || []).map(c => ({ coding: [{ system: ICD10, code: typeof c === 'string' ? c : c.code }] })))].filter(Boolean) }));
   }
+  /* what the patient reported themselves in their medical history */
+  const BLOOD_SNOMED = { 'A+': '278149003', 'A-': '278152006', 'B+': '278150003', 'B-': '278153001', 'AB+': '278151004', 'AB-': '278154007', 'O+': '278147001', 'O-': '278148006' };
+  const RELATION_CODE = { Mother: 'MTH', Father: 'FTH', Sister: 'SIS', Brother: 'BRO', Grandmother: 'GRMTH', Grandfather: 'GRFTH', Aunt: 'AUNT', Uncle: 'UNCLE', Child: 'CHILD', Son: 'SON', Daughter: 'DAU', Cousin: 'COUSN' };
+  function Reported(p) {
+    const h = p.history || {}, out = [];
+    if (h.bloodType) out.push({ resourceType: 'Observation', id: fid(p.id) + '.blood', status: 'final', category: cat('laboratory', 'Laboratory'),
+      code: { coding: [{ system: LOINC, code: '882-1', display: 'ABO and Rh group [Type] in Blood' }], text: 'Blood type' }, subject: subj(p), effectiveDateTime: iso(h.updatedAt),
+      valueCodeableConcept: { coding: BLOOD_SNOMED[h.bloodType] ? [{ system: 'http://snomed.info/sct', code: BLOOD_SNOMED[h.bloodType] }] : undefined, text: h.bloodType }, note: [{ text: 'Reported by the patient' }] });
+    (h.meds || []).forEach((m, i) => out.push({ resourceType: 'MedicationStatement', id: fid(p.id) + '.hm' + i, status: 'active', medicationCodeableConcept: { text: [m.name, m.dose].filter(Boolean).join(' ') }, subject: subj(p),
+      informationSource: subj(p), dosage: m.freq ? [{ text: m.freq }] : undefined, note: [{ text: 'Reported by the patient' }] }));
+    return out;
+  }
+  function FamilyHistory(p) {
+    return ((p.history || {}).family || []).map((f, i) => ({ resourceType: 'FamilyMemberHistory', id: fid(p.id) + '.fh' + i, status: 'completed', patient: subj(p),
+      relationship: { coding: RELATION_CODE[f.relation] ? [{ system: 'http://terminology.hl7.org/CodeSystem/v3-RoleCode', code: RELATION_CODE[f.relation], display: f.relation }] : undefined, text: f.relation || 'Family member' },
+      condition: [{ code: { text: f.condition } }] }));
+  }
   const clean = o => JSON.parse(JSON.stringify(o));   // drops undefined fields
   function everything(p) {
     const docs = new Set([p.primaryClinicianId, ...db.filter('appointments', a => a.patientId === p.id).map(a => a.clinicianId), ...db.filter('prescriptions', r => r.patientId === p.id).map(r => r.prescriberId)].filter(Boolean));
     return [Patient(p), ...[...docs].map(id => db.get('users', id)).filter(Boolean).map(Practitioner), ...Encounters(p), ...Conditions(p), ...Allergies(p),
-      ...MedStatements(p), ...MedRequests(p), ...Immunizations(p), ...Vitals(p), ...LabObservations(p), ...Reports(p)].map(clean);
+      ...MedStatements(p), ...MedRequests(p), ...Immunizations(p), ...Vitals(p), ...LabObservations(p), ...Reports(p), ...Reported(p), ...FamilyHistory(p)].map(clean);
   }
-  const BY_TYPE = { Condition: Conditions, AllergyIntolerance: Allergies, MedicationStatement: MedStatements, MedicationRequest: MedRequests, Immunization: Immunizations,
-    Observation: p => [...Vitals(p), ...LabObservations(p)], DiagnosticReport: Reports, Encounter: Encounters };
+  const BY_TYPE = { Condition: Conditions, AllergyIntolerance: Allergies, MedicationStatement: p => [...MedStatements(p), ...Reported(p).filter(r => r.resourceType === 'MedicationStatement')], MedicationRequest: MedRequests, Immunization: Immunizations,
+    Observation: p => [...Vitals(p), ...LabObservations(p), ...Reported(p).filter(r => r.resourceType === 'Observation')], DiagnosticReport: Reports, Encounter: Encounters, FamilyMemberHistory: FamilyHistory };
   const bundle = (resources, self) => ({ resourceType: 'Bundle', id: crypto.randomUUID(), meta: { lastUpdated: new Date().toISOString() }, type: 'searchset', total: resources.length,
     link: self ? [{ relation: 'self', url: FHIR_BASE + self }] : undefined,
     entry: resources.map(r => ({ fullUrl: FHIR_BASE + '/' + r.resourceType + '/' + r.id, resource: r, search: { mode: 'match' } })) });

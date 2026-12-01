@@ -657,3 +657,36 @@ video.vsrc#ccPrev{position:absolute;width:1px;height:1px;pointer-events:none}
 .seg button:disabled{opacity:.45;cursor:not-allowed}
 .banner .actions{flex-wrap:wrap;gap:8px}
 @media (max-width:600px){.banner .actions{width:100%}.banner .actions .btn{flex:1 1 calc(50% - 8px);justify-content:center}}
+/* v5.18: booking, allergies, photos, doctor suggestion, medical history */
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.opts.two{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.opt b{display:flex;align-items:center;gap:7px}
+.opt:disabled{opacity:.5;cursor:not-allowed}
+.chips{display:flex;flex-wrap:wrap;gap:7px}
+.chipbtn{border:1px solid var(--border);background:var(--surface);color:var(--fg);border-radius:20px;padding:6px 12px;font-size:13.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.chipbtn.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-d)}
+.chipbtn .x{border:0;background:none;color:inherit;font-size:16px;line-height:1;padding:0 2px;cursor:pointer}
+.allergypick .lbl{font-size:12px;font-weight:700;color:var(--fg-muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px}
+.bkpanel{border:1px solid var(--border);border-radius:14px;margin-top:14px;background:var(--surface)}
+.bkpanel h3{font-size:16px}
+.thumbs{display:flex;flex-wrap:wrap;gap:10px}
+.thumb{position:relative;width:96px;height:96px;border-radius:12px;overflow:hidden;border:1px solid var(--border);background:var(--surface-2)}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.thumb .x{position:absolute;top:4px;right:4px;width:24px;height:24px;border-radius:50%;border:0;background:rgba(0,0,0,.6);color:#fff;font-size:16px;line-height:1;cursor:pointer}
+.thumb .busy{position:absolute;inset:auto 0 0 0;background:rgba(0,0,0,.55);color:#fff;font-size:11px;text-align:center;padding:3px}
+.docpick{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-top:10px}
+.docopt{display:flex;gap:12px;align-items:flex-start;text-align:left;border:1px solid var(--border);background:var(--surface);border-radius:14px;padding:14px;cursor:pointer;color:inherit}
+.docopt.on{border-color:var(--accent);background:var(--accent-soft);box-shadow:0 0 0 1px var(--accent)}
+.docopt .main{display:flex;flex-direction:column;gap:3px;min-width:0}
+.docopt .tag{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--accent-d)}
+.docopt .why{color:var(--fg-muted);display:flex;gap:5px;align-items:center}
+.medrow{align-items:center;margin-bottom:8px}
+.medrow input,.medrow select{min-width:0}
+.histform .sec{margin-bottom:18px}
+.histform h4{margin-bottom:8px}
+.photogrid{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px}
+.photogrid a{display:block;width:120px;height:120px;border-radius:12px;overflow:hidden;border:1px solid var(--border)}
+.photogrid img{width:100%;height:100%;object-fit:cover}
+@media (max-width:600px){.medrow{flex-wrap:wrap}.medrow input{flex:1 1 40%}}
+input[type=url]{width:100%;color:var(--fg);border-radius:12px;padding:11px 13px;background:var(--surface-2);border:1px solid transparent}
+#bk_wu{min-width:120px;width:auto}

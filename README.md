@@ -18,6 +18,22 @@ platform operator. Node.js and Express, PostgreSQL or a local file for storage, 
 Every user can add a **profile photo**. A patient's photo is visible only to the patient and
 their care team. Patients can never see other patients.
 
+## Booking a visit (patients)
+
+1. **Who and what.** The visit can be for the patient or for someone in their care. For someone else, the patient enters their name, relationship, age (in months for babies) and sex. The patient then picks one of 11 concerns, describes it, and can add up to 4 photos.
+2. **Check-in.** Questions on how long it has lasted and how bad it is, then red-flag questions for the chosen concern. Extra questions depend on age and sex: babies under 3 months, children, adults 65 and over, and possible pregnancy.
+   - **Emergency answers:** booking stops and the patient is told to call 911.
+   - **Urgent answers:** the visit is flagged "needs care today".
+   - **Last questions:** allergies (common medicines and foods, or anything else) and current medicines.
+3. **Doctor and time.** The patient chooses a video visit or a home visit. Telecare suggests a doctor for the concern, matching the specialty (and a paediatrician for children), then the soonest free time. The patient's preferred doctor is always shown beside the suggestion, and any doctor can be chosen.
+   - **Home visits:** 9 am to 5 pm, one hour each, at an address the patient enters.
+   - **Doctor settings:** each doctor turns home visits on or off and sets a call-out fee and coverage area in **My fees**.
+4. **Review.** A summary of the booking, the fees and the estimated cost.
+
+Allergies patients report for themselves are added to their record and marked "Reported by patient". Allergies reported for someone else stay with that visit only.
+
+**Medical history.** In **My health**, patients record their blood type, illnesses, current medicines, allergies, family history, operations, smoking, alcohol and pregnancy. They can also upload past records. Doctors see this in the chart, and it is included in the FHIR record (blood type as LOINC 882-1, family history as FamilyMemberHistory).
+
 ## Notifications
 
 Every workflow (bookings, reschedules, cancellations, check-ins, messages, results, refills,

@@ -543,7 +543,8 @@ function nextVisitCard(a) {
 }
 function patientApptActions(a, box) {
   if (a.status === 'scheduled') box.append(btn('Check in', 'btn-primary btn-sm', () => eCheckIn(a), 'check'));
-  if (['checked_in', 'in_progress'].includes(a.status)) box.append(btn('Join video visit', 'btn-primary btn-sm', () => go('call/' + a.id), 'video'));
+  if (a.visitType === 'Home visit') { if (ACTIVE.includes(a.status)) box.append(h(`<span class="small muted" style="align-self:center">${ic('home', 14)} At ${esc(a.homeAddress || 'your address')}</span>`)); }
+  else if (['checked_in', 'in_progress'].includes(a.status)) box.append(btn('Join video visit', 'btn-primary btn-sm', () => go('call/' + a.id), 'video'));
   if (ACTIVE.includes(a.status)) box.append(btn('Cancel', 'btn-ghost btn-sm', () => cancelAppt(a)));
 }
 function snapshotCard(p) {
@@ -1030,11 +1031,11 @@ function scheduleRow(a) {
   const p = a.patient || {};
   const r = h(`<div class="slotrow ${a.status}"><div class="tm">${fmtTime(a.start)}<span>${a.duration} min</span></div>
     <div style="min-width:0"><div class="row" style="gap:8px;flex-wrap:wrap"><a href="#/chart/${p.id}" style="font-weight:650;color:var(--fg);text-decoration:none">${esc(p.name)}</a>${statusPill(a.status)}${a.urgent ? '<span class="pill crit">Urgent</span>' : ''}</div>
-    <div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(ageSex(p))} · ${esc(p.insurer || '')} · ${esc(a.visitType || '')} · ${esc(a.reason)}</div>${a.bookedByRole === 'admin' ? `<div class="small" style="color:var(--info)">${ic('cal', 12)} Booked by ${esc(a.bookedByName)} (front desk)${a.adminNote ? ': ' + esc(a.adminNote) : ''}</div>` : ''}</div><div class="acts"></div></div>`);
+    <div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(ageSex(p))} · ${esc(p.insurer || '')} · ${esc(a.visitType || '')} · ${esc(a.reason)}</div>${a.forWhom && a.forWhom.self === false ? `<div class="small" style="color:var(--accent-d)">For ${esc(a.forWhom.name)} (${esc((a.forWhom.relation || '').toLowerCase())}, ${esc(a.forWhom.age != null ? a.forWhom.age + ' ' + (a.forWhom.ageUnit === 'months' ? 'mo' : 'y') : 'age not given')})</div>` : ''}${a.visitType === 'Home visit' ? `<div class="small" style="color:var(--accent-d)">${ic('home', 12)} ${esc(a.homeAddress || '')}</div>` : ''}${a.bookedByRole === 'admin' ? `<div class="small" style="color:var(--info)">${ic('cal', 12)} Booked by ${esc(a.bookedByName)} (front desk)${a.adminNote ? ': ' + esc(a.adminNote) : ''}</div>` : ''}</div><div class="acts"></div></div>`);
   const acts = r.querySelector('.acts');
   if (a.status === 'scheduled') acts.append(btn('Check in', 'btn-ghost btn-sm', async () => { await api('/appointments/' + a.id + '/checkin', { body: { consent: true } }); toast(p.name + ' checked in'); render(); }));
   if (ACTIVE.includes(a.status)) {
-    acts.append(btn('Video', 'btn-ghost btn-sm', () => go('call/' + a.id), 'video'));
+    if (a.visitType !== 'Home visit') acts.append(btn('Video', 'btn-ghost btn-sm', () => go('call/' + a.id), 'video'));
     acts.append(btn(a.status === 'in_progress' ? 'Continue visit' : 'Start visit', 'btn-primary btn-sm', () => go('encounter/' + a.id)));
   }
   if (a.status === 'done') acts.append(btn('View note', 'btn-ghost btn-sm', () => go('encounter/' + a.id), 'doc'));
@@ -1224,6 +1225,7 @@ function chartSummary(p, C, save) {
     `<input name="name" type="text" placeholder="Vaccine" aria-label="Vaccine"><input name="date" type="date" aria-label="Date given" value="${isoDate(new Date())}">`,
     f => { if (!f.name.value.trim()) throw new Error('Enter a vaccine'); return save({ immunizations: imms.concat({ name: f.name.value, date: f.date.value }) }); },
     i => save({ immunizations: imms.filter((_, j) => j !== i) })));
+  if (typeof historySummaryHtml === 'function') g.append(card('Medical history', h(`<div class="card-body">${historySummaryHtml(p, { forDoctor: true })}</div>`)));
   const vit = card('Vitals and readings', null, btn('Record vitals', 'btn-ghost btn-sm', () => vitalsDialog(p.id), 'plus'));
   const vb = h('<div class="card-body"></div>'); vit.append(vb);
   vb.append(bpChart(p.vitals, 190));
@@ -1322,11 +1324,12 @@ CV.encounter = async aid => {
     <div class="sec"><h4>Medications</h4>${(p.meds || []).map(m => `<div class="kv"><span style="color:var(--fg)">${esc(m.name)} ${esc(m.dose || '')}</span><span>${esc(m.freq || '')}</span></div>`).join('') || '<p class="muted small">None</p>'}</div>
     <div class="sec"><h4>Latest vitals ${v ? '<span class="faint" style="text-transform:none;letter-spacing:0">· ' + fmtDate(v.at) + '</span>' : ''}</h4>${v ? `<div class="kv"><span>Blood pressure</span><b>${v.sys ? v.sys + '/' + v.dia : '-'}</b></div><div class="kv"><span>Pulse</span><b>${v.hr || '-'}</b></div>${v.glucose ? `<div class="kv"><span>Glucose</span><b>${v.glucose} mmol/L</b></div>` : ''}${v.weight ? `<div class="kv"><span>Weight</span><b>${v.weight} kg</b></div>` : ''}` : '<p class="muted small">No readings</p>'}</div>
     ${a.bookedByRole === 'admin' ? `<div class="sec"><div class="note-box small"><b>Front desk:</b> booked by ${esc(a.bookedByName)}${a.adminNote ? '. ' + esc(a.adminNote) : ''}</div></div>` : ''}
+    ${typeof visitExtrasHtml === 'function' ? visitExtrasHtml(a) : ''}
     <div class="sec"><div class="ai"><div class="who">${ic('spark', 13)} Pre-visit summary</div>${esc(a.summary || 'No check-in submitted.')}${Object.keys(a.intake || {}).length ? '<div style="margin-top:8px" class="small">' + Object.entries(a.intake).map(([q, x]) => `<div><span class="muted">${esc(q)}</span> <b>${esc(x)}</b></div>`).join('') + '</div>' : ''}</div></div></div>`);
 
   const headActs = [];
   if (!done && a.status !== 'cancelled') {
-    headActs.push(btn('Start video', 'btn-ghost', async () => { const n = $('#enc_note'), i = $('#enc_inst'); if (n) { try { await api('/appointments/' + a.id, { method: 'PATCH', body: { note: n.value, instructions: i.value } }); } catch {} } go('call/' + a.id); }, 'video'));
+    if (a.visitType !== 'Home visit') headActs.push(btn('Start video', 'btn-ghost', async () => { const n = $('#enc_note'), i = $('#enc_inst'); if (n) { try { await api('/appointments/' + a.id, { method: 'PATCH', body: { note: n.value, instructions: i.value } }); } catch {} } go('call/' + a.id); }, 'video'));
     if (a.status !== 'in_progress') headActs.push(btn('Mark in progress', 'btn-ghost', async () => { await api('/appointments/' + a.id, { method: 'PATCH', body: { status: 'in_progress' } }); toast('Visit in progress'); render(); }));
   }
   const head = pageHead(fmtDT(a.start) + ' · ' + a.visitType, a.reason, `${statusPill(a.status)} ${a.urgent ? '<span class="pill crit">Flagged urgent at check-in</span>' : ''}`, headActs);

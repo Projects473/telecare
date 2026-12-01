@@ -122,8 +122,10 @@ const pharmacyNames = () => { const n = approvedPharmacies().map(p => p.name); r
 const DEFAULT_FEES = () => ({ visits: [
   { code: '99212', label: 'Brief consultation', amount: 80 }, { code: '99213', label: 'Standard consultation', amount: 100 },
   { code: '99214', label: 'Extended consultation', amount: 140 }, { code: '99215', label: 'Complex consultation', amount: 190 }],
-  defaultCode: '99213', extras: [{ id: 'x1', label: 'Medical certificate or sick note', amount: 40 }, { id: 'x2', label: 'Referral letter', amount: 30 }] });
-const feesOf = c => (c && c.fees) || DEFAULT_FEES();
+  defaultCode: '99213', extras: [{ id: 'x1', label: 'Medical certificate or sick note', amount: 40 }, { id: 'x2', label: 'Referral letter', amount: 30 }],
+  home: { offered: true, amount: 100, area: '' } });
+const feesOf = c => { const f = (c && c.fees) || DEFAULT_FEES(); if (!f.home) f.home = DEFAULT_FEES().home; return f; };
+const homeOf = c => { const h = feesOf(c).home; return { offered: !!h.offered, amount: h.amount, area: h.area || '' }; };
 const visitFee = (c, code) => { const f = feesOf(c), v = f.visits.find(x => x.code === code); return v ? v.amount : (REF.EM_CODES[code] ? REF.EM_CODES[code].fee : 0); };
 const consultFee = c => visitFee(c, feesOf(c).defaultCode || '99213');
 
@@ -139,7 +141,7 @@ function publicUser(u) {
   return o;
 }
 const brief = u => u ? { id: u.id, name: u.name, role: u.role, mrn: u.mrn, dob: u.dob, sex: u.sex, insurer: u.insurer, specialty: u.specialty, credentials: u.credentials,
-  practiceId: u.practiceId, practiceName: practiceName(u.practiceId), avatar: avatarUrl(u), consultFee: u.role === 'clinician' ? consultFee(u) : undefined } : null;
+  practiceId: u.practiceId, practiceName: practiceName(u.practiceId), avatar: avatarUrl(u), consultFee: u.role === 'clinician' ? consultFee(u) : undefined, home: u.role === 'clinician' ? homeOf(u) : undefined } : null;
 
 function audit(user, action, detail, meta = {}) {
   const m = { ...meta };
@@ -328,7 +330,8 @@ function apptView(a, viewer) {
   const v = { ...a, patient: { ...brief(p), phone: p && p.phone, email: p && p.email }, clinician: brief(db.get('users', a.clinicianId)), bookedByName: a.bookedBy ? nameOf(a.bookedBy) : null,
     prescriptions: db.filter('prescriptions', r => r.appointmentId === a.id && r.status !== 'cancelled').map(rxView),
     labs: db.filter('labs', l => l.appointmentId === a.id) };
-  if (viewer && viewer.role === 'admin') ['note', 'intake', 'summary', 'prescriptions', 'labs', 'dx', 'avs', 'instructions', 'emCode'].forEach(k => delete v[k]);
+  v.photos = (a.photoIds || []).map(id => db.get('documents', id)).filter(d => d && !d.deleted).map(d => ({ id: d.id, url: '/api/documents/' + d.id + '/file', filename: d.filename }));
+  if (viewer && viewer.role === 'admin') ['note', 'intake', 'summary', 'prescriptions', 'labs', 'dx', 'avs', 'instructions', 'emCode', 'photos', 'photoIds', 'reportedAllergies', 'currentMeds'].forEach(k => delete v[k]);
   if (viewer && viewer.role === 'patient') delete v.adminNote;
   return v;
 }
@@ -342,7 +345,7 @@ function invoiceView(i) {
 const adminPatient = p => { const o = publicUser(p); ['conditions', 'allergies', 'meds', 'immunizations', 'vitals'].forEach(k => delete o[k]); return o; };
 function grantView(g) { return { ...g, clinicianName: nameOf(g.clinicianId), fromName: g.fromId ? nameOf(g.fromId) : null, clinician: brief(db.get('users', g.clinicianId)) }; }
 const docView = d => ({ id: d.id, kind: d.kind, category: d.category, filename: d.filename, mime: d.mime, size: d.size, uploadedAt: d.uploadedAt, uploadedByName: nameOf(d.uploadedBy), url: '/api/documents/' + d.id + '/file' });
-const PATIENT_DOC_CATS = ['Insurance card (front)', 'Insurance card (back)', 'Government ID', 'Previous medical records', 'Lab or imaging report', 'Other'];
+const PATIENT_DOC_CATS = ['Insurance card (front)', 'Insurance card (back)', 'Government ID', 'Previous medical records', 'Medical history', 'Lab or imaging report', 'Symptom photo', 'Other'];
 const VERIFY_DOC_CATS = ['Medical practice certificate', 'Medical council registration', 'Pharmacy registration certificate', 'Business registration', 'Pharmacist licence', 'Other'];
 const DESK_DOC_CATS = ['Insurance card (front)', 'Insurance card (back)', 'Government ID'];
 
@@ -615,14 +618,15 @@ app.post('/api/documents', auth, rawBody(MAX_UPLOAD), async (req, res) => {
   const mime = sniff(buf); if (!mime) return res.status(415).json({ error: 'Upload a PDF, JPG, PNG, WEBP or HEIC file' });
   const category = str(req.query.category, 60);
   let kind;
-  if (u.role === 'patient') { kind = 'patient'; if (!PATIENT_DOC_CATS.includes(category)) return res.status(400).json({ error: 'Choose what kind of document this is' }); }
+  if (u.role === 'patient') { kind = 'patient'; if (!PATIENT_DOC_CATS.includes(category)) return res.status(400).json({ error: 'Choose what kind of document this is' });
+    if (category === 'Symptom photo' && !/^image\//.test(mime)) return res.status(415).json({ error: 'Symptom photos must be pictures (JPG, PNG, WEBP or HEIC)' }); }
   else if ((u.role === 'clinician' || u.role === 'pharmacist') && isOrgOwner(u)) { kind = 'verification'; if (!VERIFY_DOC_CATS.includes(category)) return res.status(400).json({ error: 'Choose what kind of document this is' }); }
   else return res.status(403).json({ error: 'You cannot upload documents here' });
   const d = { id: db.id('doc'), ownerId: u.id, kind, category, filename: cleanName(req.query.filename), mime, size: buf.length, uploadedAt: Date.now(), uploadedBy: u.id };
   await db.putBlob(d.id, buf);
   db.insert('documents', d);
   audit(u, 'Uploaded document', d.category, kind === 'patient' ? { patientId: u.id } : {});
-  if (kind === 'patient' && u.primaryClinicianId) tell(u.primaryClinicianId, { title: u.name + ' uploaded a document (' + category + ')', link: 'chart/' + u.id + '/files', mail: false, toast: false });
+  if (kind === 'patient' && u.primaryClinicianId && category !== 'Symptom photo') tell(u.primaryClinicianId, { title: u.name + ' uploaded a document (' + category + ')', link: 'chart/' + u.id + '/files', mail: false, toast: false });
   if (kind === 'verification') owners().forEach(o => tell(o, { title: 'New verification document from ' + (orgOf(u) || {}).name, link: 'applications', mail: false }));
   res.json({ document: docView(d) });
 });
@@ -854,7 +858,8 @@ app.put('/api/fees', auth, CLIN, (req, res) => {
   });
   const extras = (Array.isArray(b.extras) ? b.extras : []).slice(0, 20).map(x => ({ id: str(x.id, 20) || db.id('x'), label: str(x.label, 80), amount: amt(x.amount) })).filter(x => x.label && x.amount != null);
   const defaultCode = visits.some(v => v.code === b.defaultCode) ? b.defaultCode : cur.defaultCode;
-  req.user.fees = { visits, extras, defaultCode, updatedAt: Date.now() }; db.save();
+  const hb = b.home || {}, home = { offered: hb.offered != null ? !!hb.offered : cur.home.offered, amount: amt(hb.amount) != null ? amt(hb.amount) : cur.home.amount, area: hb.area != null ? str(hb.area, 120) : cur.home.area };
+  req.user.fees = { visits, extras, defaultCode, home, updatedAt: Date.now() }; db.save();
   audit(req.user, 'Updated fee schedule', visits.map(v => v.label + ' ' + money(v.amount)).join(', '));
   ping(practiceDesk(req.user.practiceId));
   res.json({ fees: req.user.fees });
@@ -1010,6 +1015,31 @@ app.patch('/api/patients/:id', auth, (req, res) => {
   const out = db.get('users', p.id);
   res.json({ patient: me.role === 'admin' ? adminPatient(out) : publicUser(out) });
 });
+/* medical history the patient fills in themselves; doctors see it in the chart as "reported by the patient" */
+app.put('/api/me/history', auth, only('patient'), (req, res) => {
+  const b = req.body || {}, list = (v, n, len) => (Array.isArray(v) ? v : []).slice(0, n).map(x => str(x, len)).filter(Boolean);
+  const BLOOD = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+  const family = (Array.isArray(b.family) ? b.family : []).slice(0, 30).map(x => typeof x === 'string' ? { condition: str(x, 80), relation: '' } : { condition: str(x && x.condition, 80), relation: str(x && x.relation, 40) }).filter(x => x.condition);
+  const meds = (Array.isArray(b.meds) ? b.meds : []).slice(0, 30).map(x => ({ name: str(x && x.name, 80), dose: str(x && x.dose, 60), freq: str(x && x.freq, 80) })).filter(x => x.name);
+  const history = { conditions: list(b.conditions, 40, 80), surgeries: str(b.surgeries, 1500), family, familyNotes: str(b.familyNotes, 600),
+    bloodType: BLOOD.includes(b.bloodType) ? b.bloodType : '', meds,
+    smoking: ['Never', 'Former', 'Current'].includes(b.smoking) ? b.smoking : '', alcohol: ['None', 'Occasionally', 'Weekly', 'Daily'].includes(b.alcohol) ? b.alcohol : '',
+    pregnant: ['No', 'Yes', 'Not sure', ''].includes(b.pregnant) ? b.pregnant : '', notes: str(b.notes, 2000), updatedAt: Date.now() };
+  const patch = { history };
+  /* allergies the patient lists replace the ones they reported before; allergies a doctor entered are kept */
+  if (Array.isArray(b.allergies)) {
+    const mine = b.allergies.slice(0, 30).map(x => ({ name: str(x && x.name, 80), type: ['medicine', 'food', 'other'].includes(x && x.type) ? x.type : 'other' })).filter(x => x.name);
+    const fromDoctor = (req.user.allergies || []).filter(x => x.source !== 'Reported by patient');
+    const have = new Set(fromDoctor.map(x => String(x.name).toLowerCase()));
+    patch.allergies = fromDoctor.concat(mine.filter(x => !have.has(x.name.toLowerCase())).map(x => ({ id: db.id('c'), name: x.name, reaction: '', severity: '', type: x.type, source: 'Reported by patient' })));
+    patch.noKnownAllergies = !!b.noKnownAllergies && !patch.allergies.length;
+  }
+  db.update('users', req.user.id, patch);
+  audit(req.user, 'Updated medical history', '', { patientId: req.user.id });
+  if (req.user.primaryClinicianId) tell(req.user.primaryClinicianId, { title: req.user.name + ' updated their medical history', link: 'chart/' + req.user.id, mail: false, toast: false });
+  refreshCare(req.user);
+  res.json({ history });
+});
 app.post('/api/patients/:id/vitals', auth, CLINICAL_PEOPLE, (req, res) => {
   const p = patientFor(req, res, null, { write: true }); if (!p) return;
   const n = (v, lo, hi) => { const x = Number(v); return v !== '' && v != null && Number.isFinite(x) && x >= lo && x <= hi ? x : null; };
@@ -1078,7 +1108,7 @@ function apptMailLines(a, forWhom) {
 }
 app.get('/api/availability', auth, (req, res) => {
   const allowed = new Set(bookableClinicians(req.user).map(c => c.id));
-  res.json({ booked: db.filter('appointments', a => allowed.has(a.clinicianId) && a.status !== 'cancelled' && a.start > Date.now() - DAY).map(a => ({ start: a.start, clinicianId: a.clinicianId })) });
+  res.json({ booked: db.filter('appointments', a => allowed.has(a.clinicianId) && a.status !== 'cancelled' && a.start > Date.now() - DAY).map(a => ({ start: a.start, clinicianId: a.clinicianId, duration: a.duration || 20 })) });
 });
 app.get('/api/appointments', auth, (req, res) => {
   const me = req.user; let list;
@@ -1099,16 +1129,45 @@ app.post('/api/appointments', auth, (req, res) => {
   if (!clin) return res.status(400).json({ error: me.role === 'admin' ? 'This patient is not under a doctor in your practice' : 'No doctor available' });
   const start = Number(b.start);
   if (!Number.isFinite(start) || start < Date.now() - 5 * 6e4 || start > Date.now() + 365 * DAY) return res.status(400).json({ error: 'Choose a time in the future' });
-  if (db.find('appointments', a => a.clinicianId === clin.id && a.status !== 'cancelled' && Math.abs(a.start - start) < 30 * 6e4)) return res.status(409).json({ error: 'That time was just taken. Please choose another.' });
+  const home = b.visitType === 'Home visit';
+  if (home && !homeOf(clin).offered) return res.status(400).json({ error: clin.name + ' does not offer home visits. Choose a video visit or another doctor.' });
+  const homeAddress = home ? str(b.homeAddress, 300) : '';
+  if (home && homeAddress.length < 5) return res.status(400).json({ error: 'Enter the address for the home visit' });
+  const duration = home ? 60 : [15, 20, 30, 40].includes(Number(b.duration)) ? Number(b.duration) : 20;
+  const clash = db.find('appointments', a => a.clinicianId === clin.id && a.status !== 'cancelled' && start < a.start + Math.max(30, a.duration || 20) * 6e4 && a.start < start + Math.max(30, duration) * 6e4);
+  if (clash) return res.status(409).json({ error: 'That time was just taken. Please choose another.' });
   const intake = {};
-  if (b.intake && typeof b.intake === 'object') Object.entries(b.intake).slice(0, 12).forEach(([k, v]) => { intake[str(k, 200)] = str(v, 200); });
+  if (b.intake && typeof b.intake === 'object') Object.entries(b.intake).slice(0, 30).forEach(([k, v]) => { intake[str(k, 200)] = str(v, 300); });
+  /* who the visit is for (the account holder, or someone they care for) and their age */
+  const fw = b.forWhom && typeof b.forWhom === 'object' ? b.forWhom : {};
+  const ageN = Number(fw.age), ageUnit = fw.ageUnit === 'months' ? 'months' : 'years';
+  const forWhom = fw.self === false ? { self: false, name: str(fw.name, 80), relation: str(fw.relation, 40), age: Number.isFinite(ageN) && ageN >= 0 && ageN <= (ageUnit === 'months' ? 36 : 120) ? ageN : null, ageUnit }
+    : { self: true, age: Number.isFinite(ageN) && ageN >= 0 && ageN <= 120 ? ageN : null, ageUnit };
+  if (forWhom.self === false && !forWhom.name) return res.status(400).json({ error: 'Enter the name of the person the visit is for' });
+  /* allergies and medicines the patient reported while booking */
+  const al = b.allergies && typeof b.allergies === 'object' ? b.allergies : null;
+  const reportedAllergies = al ? { none: !!al.none, items: (Array.isArray(al.items) ? al.items : []).slice(0, 30).map(x => ({ name: str(x.name, 80), type: ['medicine', 'food', 'other'].includes(x.type) ? x.type : 'other', reaction: str(x.reaction, 120) })).filter(x => x.name) } : null;
+  const currentMeds = str(b.currentMeds, 600);
+  /* symptom photos already uploaded by this patient */
+  const photoIds = (Array.isArray(b.photoIds) ? b.photoIds : []).slice(0, 4).filter(id => { const d = db.get('documents', id); return d && !d.deleted && d.ownerId === patient.id && d.category === 'Symptom photo' && !d.appointmentId; });
+  const triage = ['emergency', 'urgent', 'routine'].includes(b.triage) ? b.triage : (b.urgent ? 'urgent' : 'routine');
   const a = db.insert('appointments', {
-    id: db.id('a'), patientId: patient.id, clinicianId: clin.id, start, duration: [15, 20, 30, 40].includes(Number(b.duration)) ? Number(b.duration) : 20,
-    visitType: ['Video visit', 'In-person visit', 'Phone visit'].includes(b.visitType) ? b.visitType : 'Video visit', bookedBy: me.id, bookedByRole: me.role, adminNote: me.role === 'patient' ? '' : str(b.adminNote, 500),
-    reason: str(b.reason, 300) || 'Consultation', category: str(b.category, 60) || 'General', intake, summary: str(b.summary, 3000), urgent: !!b.urgent, quotedFee: consultFee(clin),
+    id: db.id('a'), patientId: patient.id, clinicianId: clin.id, start, duration,
+    visitType: ['Video visit', 'In-person visit', 'Phone visit', 'Home visit'].includes(b.visitType) ? b.visitType : 'Video visit', homeAddress, homeNotes: home ? str(b.homeNotes, 300) : '',
+    homeFee: home ? homeOf(clin).amount : 0, forWhom, reportedAllergies, currentMeds, photoIds, triage, bookedBy: me.id, bookedByRole: me.role, adminNote: me.role === 'patient' ? '' : str(b.adminNote, 500),
+    reason: str(b.reason, 300) || 'Consultation', category: str(b.category, 60) || 'General', intake, summary: str(b.summary, 3000), urgent: triage !== 'routine', quotedFee: consultFee(clin) + (home ? homeOf(clin).amount : 0),
     status: 'scheduled', note: '', instructions: '', emCode: null, dx: [], followUp: '', avs: null, invoiceId: null, createdAt: Date.now(), completedAt: null
   });
-  audit(me, 'Booked appointment', patient.name + ' with ' + clin.name + ', ' + new Date(start).toISOString(), { patientId: patient.id, practiceId: clin.practiceId });
+  audit(me, 'Booked appointment', patient.name + ' with ' + clin.name + ', ' + new Date(start).toISOString() + (home ? ', home visit' : ''), { patientId: patient.id, practiceId: clin.practiceId });
+  photoIds.forEach(id => db.update('documents', id, { appointmentId: a.id }));
+  /* allergies the patient reported for themselves go on their allergy list */
+  if (me.role === 'patient' && forWhom.self && reportedAllergies) {
+    const have = new Set((patient.allergies || []).map(x => String(x.name).toLowerCase()));
+    const add = reportedAllergies.items.filter(x => !have.has(x.name.toLowerCase())).map(x => ({ id: db.id('c'), name: x.name, reaction: x.reaction || '', severity: '', source: 'Reported by patient' }));
+    const patch = {}; if (add.length) patch.allergies = (patient.allergies || []).concat(add);
+    if (reportedAllergies.none && !(patient.allergies || []).length) patch.noKnownAllergies = true;
+    if (Object.keys(patch).length) db.update('users', patient.id, patch);
+  }
   if (me.role === 'patient' && !careTeam(patient).has(clin.id)) {   // the patient chose this doctor, so the doctor may open their record
     db.insert('referrals', { id: db.id('ref'), type: 'patient', patientId: patient.id, clinicianId: clin.id, fromId: patient.id, reason: 'Patient booked a visit', active: true, createdAt: Date.now(), expiresAt: null });
     audit(me, 'Added doctor to own care team', clin.name, { patientId: patient.id });
@@ -1195,7 +1254,9 @@ app.post('/api/appointments/:id/complete', auth, CLIN, (req, res) => {
   // the doctor's own fees: the visit fee (covered by insurance) plus any extra items (paid by the patient)
   const visit = fees.visits.find(v => v.code === code) || { label: REF.EM_CODES[code].desc, amount: REF.EM_CODES[code].fee };
   const extras = (Array.isArray(b.extras) ? b.extras : []).map(id => fees.extras.find(x => x.id === id)).filter(Boolean);
-  const lines = [{ code: code + '-95', desc: visit.label + ' (telehealth)', amount: visit.amount }, ...extras.map(x => ({ code: 'EXTRA', desc: x.label, amount: x.amount }))];
+  const atHome = a.visitType === 'Home visit';
+  const lines = [{ code: atHome ? code : code + '-95', desc: visit.label + (atHome ? ' (home visit)' : ' (telehealth)'), amount: visit.amount },
+    ...(atHome && a.homeFee ? [{ code: 'HOME', desc: 'Home visit call-out', amount: a.homeFee }] : []), ...extras.map(x => ({ code: 'EXTRA', desc: x.label, amount: x.amount }))];
   const total = +lines.reduce((s, l) => s + l.amount, 0).toFixed(2);
   const self = isSelfPay(p), pct = self ? 0 : REF.COVERAGE_PCT;
   const ins = +(visit.amount * pct / 100).toFixed(2), pat = +(total - ins).toFixed(2);
