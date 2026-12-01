@@ -1918,12 +1918,14 @@ async function attachStream(sel, stream, call) {
       if (v.srcObject !== stream) v.srcObject = stream;
       if (!v._kick) { v._kick = true; ['loadedmetadata', 'canplay', 'resize'].forEach(ev => v.addEventListener(ev, () => { if (v.paused) v.play().catch(() => {}); })); }
       const self = sel === '#selfVid';
-      v.muted = true;   // muted video may always autoplay; sound is turned on right after for the other person
+      v.muted = true;   // the picture is always muted, so it can always restart; sound plays from its own element below
       try { await v.play(); } catch {}
       paintToCanvas(v);
-      if (!self) {
-        v.muted = false;
-        try { await v.play(); hideSoundBtn(); } catch { v.muted = true; v.play().catch(() => {}); showSoundBtn(v); }
+      if (!self && stream.getAudioTracks().length) {
+        let au = document.getElementById('remoteAudW');
+        if (!au) { au = document.createElement('audio'); au.id = 'remoteAudW'; au.autoplay = true; au.setAttribute('playsinline', ''); au.hidden = true; document.body.append(au); }
+        if (au.srcObject !== stream) au.srcObject = stream;
+        try { await au.play(); hideSoundBtn(); } catch { showSoundBtn(au); }
       }
       return;
     }
@@ -1957,7 +1959,7 @@ function paintToCanvas(v) {
 function showSoundBtn(v) {
   const st = $('.stage'); if (!st || $('#soundBtn')) return;
   const b = h(`<button class="btn btn-primary btn-sm" id="soundBtn" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:5">${ic('video', 15)}<span>Tap to turn on sound</span></button>`);
-  b.onclick = () => { v.muted = false; v.play().catch(() => {}); b.remove(); };
+  b.onclick = e => { e.stopPropagation(); v.muted = false; v.play().catch(() => {}); b.remove(); };
   st.append(b);
 }
 function hideSoundBtn() { const b = $('#soundBtn'); if (b) b.remove(); }
@@ -2093,7 +2095,8 @@ async function startLiveKit(a) {
     /* LiveKit's own attach() handles Safari and iPhone playback rules; sound plays through its own hidden element */
     if (track.kind === 'video') { const rv = $('#remoteVid'); if (rv) { rv.muted = true; rv.setAttribute('playsinline', ''); track.attach(rv); rv.play().catch(() => {}); paintToCanvas(rv); } }
     else {
-      const el = track.attach(); el.id = 'remoteAud'; el.hidden = true; ($('.stage') || document.body).append(el);
+      const old = document.getElementById('remoteAud'); if (old) old.remove();
+      const el = track.attach(); el.id = 'remoteAud'; el.hidden = true; document.body.append(el);
       el.play().then(hideSoundBtn).catch(() => showSoundBtn(el));
     }
   };
@@ -2143,7 +2146,16 @@ async function startDaily(a) {
   } catch (e) { setCallStatus('Video could not start'); const ph = $('#cPh'); if (ph) ph.lastElementChild.textContent = e.message; }
 }
 /* ---------- the floating call window: the live video keeps running while you use the rest of the app ---------- */
-function replayMedia(el) { if (el) el.querySelectorAll('video, audio').forEach(v => { if (v.paused) v.play().catch(() => {}); }); }
+function replayMedia(el) {
+  const list = [...(el ? el.querySelectorAll('video') : []), ...document.querySelectorAll('#remoteAud, #remoteAudW')];
+  list.forEach(v => { if (v.paused && (v.srcObject || v.src)) { if (v.tagName === 'VIDEO') v.muted = true; v.play().catch(() => { if (v.tagName === 'AUDIO') showSoundBtn(v); }); } });
+}
+/* keep a live call moving: restart anything the browser paused (page changes, app switching, Safari power saving) */
+function callWatchdog() {
+  const c = S.call; if (!c || c.watch) return;
+  c.watch = setInterval(() => { if (S.call !== c) return clearInterval(c.watch); if (document.visibilityState === 'visible') replayMedia(c.stageEl || $('.stage')); }, 1500);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.call) replayMedia(S.call.stageEl || $('.stage')); });
 function dockCall() {
   const c = S.call; if (!c || c.dock) return;
   const st = c.stageEl && !c.stageEl.isConnected ? c.stageEl : $('.stage');
@@ -2151,9 +2163,10 @@ function dockCall() {
   c.stageEl = st;
   const d = h(`<div class="calldock" role="region" aria-label="Video visit in progress">
     <div class="cd-head"><span class="cd-dot"></span><span class="cd-t">${esc(c.otherName ? 'Visit with ' + c.otherName : 'Video visit')}</span><span class="cd-badge" hidden></span></div>
-    <button type="button" class="cd-stage" aria-label="Return to the full video visit"></button><div class="cd-ctrl"></div></div>`);
+    <div class="cd-stage" role="button" tabindex="0" aria-label="Return to the full video visit"></div><div class="cd-ctrl"></div></div>`);
   d.querySelector('.cd-stage').append(st);
-  d.querySelector('.cd-stage').onclick = () => go('call/' + c.id);
+  const cs = d.querySelector('.cd-stage'); cs.onclick = e => { if (!e.target.closest('#soundBtn')) go('call/' + c.id); };
+  cs.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go('call/' + c.id); } };
   const ctrl = d.querySelector('.cd-ctrl');
   const tr = k => S.call && S.call.local && S.call.local['get' + k + 'Tracks']()[0];
   const iconBtn = (icon, label, fn, cls = '') => { const b = h(`<button type="button" class="cd-btn ${cls}" aria-label="${label}" title="${label}">${ic(icon, 17)}</button>`); b.onclick = e => { e.stopPropagation(); fn(b); }; return b; };
@@ -2164,20 +2177,54 @@ function dockCall() {
   ctrl.append(iconBtn('expand', 'Back to the full visit', () => go('call/' + c.id)), ...(c.daily ? [] : [mic, cam]),
     iconBtn('phoneoff', 'End visit', async () => { if (!await confirmDialog('End the video visit?', 'This hangs up for both of you.', 'End visit', 'btn-danger')) return; wsSend({ type: 'hangup' }); cleanupCall(); toast('Video visit ended'); }, 'end'));
   document.body.append(d); c.dock = d;
-  replayMedia(st);
+  makeDraggable(d);
+  replayMedia(st); requestAnimationFrame(() => replayMedia(st)); callWatchdog();
+}
+/* drag the floating call window anywhere on screen (mouse, finger or arrow keys); it remembers where you left it */
+function makeDraggable(d) {
+  const KEY = 'tc_dock_pos';
+  const place = (x, y) => {
+    const w = d.offsetWidth, hgt = d.offsetHeight, m = 8;
+    x = Math.min(Math.max(m, x), window.innerWidth - w - m); y = Math.min(Math.max(m, y), window.innerHeight - hgt - m);
+    Object.assign(d.style, { left: x + 'px', top: y + 'px', right: 'auto', bottom: 'auto' }); return { x, y };
+  };
+  try { const p = JSON.parse(localStorage.getItem(KEY) || 'null'); if (p) requestAnimationFrame(() => place(p.x * window.innerWidth, p.y * window.innerHeight)); } catch {}
+  const save = () => { const r = d.getBoundingClientRect(); try { localStorage.setItem(KEY, JSON.stringify({ x: r.left / window.innerWidth, y: r.top / window.innerHeight })); } catch {} };
+  let start = null, moved = false;
+  d.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || e.target.closest('.cd-btn')) return;
+    const r = d.getBoundingClientRect(); start = { px: e.clientX, py: e.clientY, x: r.left, y: r.top, id: e.pointerId }; moved = false;
+  });
+  window.addEventListener('pointermove', e => {
+    if (!start || e.pointerId !== start.id) return;
+    const dx = e.clientX - start.px, dy = e.clientY - start.py;
+    if (!moved && Math.hypot(dx, dy) < 6) return;          // small movements still count as a tap
+    if (!moved) { moved = true; d.classList.add('dragging'); try { d.setPointerCapture(start.id); } catch {} }
+    e.preventDefault(); place(start.x + dx, start.y + dy);
+  }, { passive: false });
+  const end = () => { if (!start) return; if (moved) { save(); setTimeout(() => d.classList.remove('dragging'), 0); } start = null; };
+  window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
+  d.addEventListener('click', e => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);   // a drag is not a tap
+  const head = d.querySelector('.cd-head'); head.tabIndex = 0; head.setAttribute('aria-label', 'Move the video window with the arrow keys');
+  head.addEventListener('keydown', e => { const k = { ArrowLeft: [-20, 0], ArrowRight: [20, 0], ArrowUp: [0, -20], ArrowDown: [0, 20] }[e.key]; if (!k) return; e.preventDefault(); const r = d.getBoundingClientRect(); place(r.left + k[0], r.top + k[1]); save(); });
+  const onResize = () => { if (!d.isConnected) return window.removeEventListener('resize', onResize); if (d.style.left) { const r = d.getBoundingClientRect(); place(r.left, r.top); } };
+  window.addEventListener('resize', onResize);
 }
 function undockCall() {
   const c = S.call; if (!c) return;
   const ns = $('.stage');
   if (c.stageEl && ns && ns !== c.stageEl) ns.replaceWith(c.stageEl);
   if (c.dock) { c.dock.remove(); c.dock = null; }
-  replayMedia(c.stageEl);
+  replayMedia(c.stageEl); requestAnimationFrame(() => replayMedia(c.stageEl)); callWatchdog();
   setCallStatus($('#remoteVid') && !$('#remoteVid').hidden ? 'Connected' : 'Waiting for the other person to join…', $('#remoteVid') && !$('#remoteVid').hidden);
 }
 function cleanupCall() {
   const c = S.call; if (!c) return;
   S.call = null;
   if (c.dock) { c.dock.remove(); c.dock = null; }
+  if (c.watch) clearInterval(c.watch);
+  document.querySelectorAll('#remoteAud, #remoteAudW').forEach(x => { try { x.srcObject = null; } catch {} x.remove(); });
+  hideSoundBtn();
   c.stageEl = null;
   if (c.frame) { try { c.frame.src = 'about:blank'; c.frame.remove(); } catch {} }
   if (c.room) { try { c.room.disconnect(); } catch {} }

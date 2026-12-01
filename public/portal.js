@@ -1521,8 +1521,46 @@ CV.fees = async () => {
 
 /* PDFs: download the file; in the iPhone home-screen app, where downloads are unreliable, open it so it can be saved or shared */
 async function savePdf(url, name) {
-  const standalone = window.navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
-  if (standalone && /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) && 'ontouchend' in document) { const w = window.open(url + '?inline=1', '_blank'); if (w) return; }
+  const phone = window.matchMedia && (matchMedia('(pointer: coarse)').matches || matchMedia('(max-width: 820px)').matches);
+  if (phone) return openPdfViewer(url, name);
   toast('Preparing your PDF…');
   await downloadFile(url, name);
+}
+/* phones: show the PDF inside Telecare with a Close button, and Save or share through the phone's own share sheet */
+let pdfjsLib = null;
+async function openPdfViewer(url, fallbackName) {
+  const v = h(`<div class="pdfview" role="dialog" aria-modal="true" aria-label="Health file PDF">
+    <div class="pv-bar"><button type="button" class="pv-close btn btn-ghost btn-sm">${ic('x', 16)}<span>Close</span></button><b class="pv-t">Health file</b><button type="button" class="pv-share btn btn-primary btn-sm" disabled>${ic('download', 16)}<span>Save or share</span></button></div>
+    <div class="pv-pages"><div class="pv-msg">Preparing your PDF…</div></div></div>`);
+  const close = () => { v.remove(); document.removeEventListener('keydown', onKey); document.body.classList.remove('noscroll'); };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  v.querySelector('.pv-close').onclick = close; document.addEventListener('keydown', onKey);
+  document.body.append(v); document.body.classList.add('noscroll');
+  const pages = v.querySelector('.pv-pages'), msg = v.querySelector('.pv-msg');
+  try {
+    const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+    if (!r.ok) { let m = 'Could not load the PDF'; try { m = (await r.json()).error || m; } catch {} throw new Error(m); }
+    const name = ((r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/) || [])[1] || fallbackName;
+    const blob = await r.blob(), file = new File([blob], name, { type: 'application/pdf' });
+    v.querySelector('.pv-t').textContent = name.replace(/-/g, ' ').replace(/\.pdf$/, '');
+    const share = v.querySelector('.pv-share'); share.disabled = false;
+    share.onclick = async () => {
+      try { if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); return; } } catch (e) { if (e.name === 'AbortError') return; }
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+    };
+    if (!pdfjsLib) { pdfjsLib = await import('/vendor/pdfjs/pdf.min.js'); pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.js'; }
+    const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false, standardFontDataUrl: '/vendor/pdfjs/standard_fonts/' }).promise;
+    msg.remove();
+    const width = Math.min(pages.clientWidth - 24, 900), ratio = Math.min(window.devicePixelRatio || 1, 2.5);
+    for (let n = 1; n <= pdf.numPages; n++) {
+      if (!v.isConnected) return;
+      const page = await pdf.getPage(n), base = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: (width / base.width) * ratio });
+      const cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height; cv.style.width = width + 'px'; cv.setAttribute('aria-label', 'Page ' + n + ' of ' + pdf.numPages);
+      pages.append(cv);
+      await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+    }
+  } catch (e) {
+    msg.textContent = (e && e.message) || 'Could not show the PDF.';
+    pages.append(btn('Download it instead', 'btn-ghost btn-sm', () => downloadFile(url, fallbackName), 'download'));
+  }
 }
