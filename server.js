@@ -1652,6 +1652,12 @@ wss.on('connection', (ws, req) => {
       return;
     }
     if (m.type === 'leave') { leaveRoom(ws); return; }
+    if (m.type === 'presence' && ws.room) {   // "switched to another app" / "back": lets the other person know why the picture stopped
+      const set = rooms.get(ws.room); if (!set) return;
+      const out = JSON.stringify({ type: 'presence', state: m.state === 'away' ? 'away' : 'back', fromName: user.name });
+      for (const peer of set) if (peer !== ws && peer.readyState === 1) peer.send(out);
+      return;
+    }
     if (['offer', 'answer', 'ice', 'chat', 'hangup'].includes(m.type) && ws.room) {
       if (m.type === 'chat') db.insert('callmsgs', { id: db.id('m'), appointmentId: ws.room, fromId: user.id, fromName: user.name, body: str(m.body, 2000), at: Date.now() });
       const set = rooms.get(ws.room); if (!set) return;

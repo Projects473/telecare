@@ -8,6 +8,7 @@ const h = html => { const t = document.createElement('template'); t.innerHTML = 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 const IC = {
   home: '<path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/>',
+  pip: '<rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
@@ -445,6 +446,7 @@ function connectWS() {
   S.ws = ws;
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
+    if (m.type === 'presence') { if (S.call) showPresence(m); return; }
     if (['peer_joined', 'offer', 'answer', 'ice', 'chat', 'hangup', 'peer_left', 'joined', 'join_denied', 'replaced'].includes(m.type)) { if (S.call && S.call.onSignal) S.call.onSignal(m); if (m.type === 'hangup' && S.call && S.call.dock) { S.call.dock.querySelector('.cd-t').textContent = 'The other person ended the visit'; S.call.dock.classList.add('ended'); } return; }
     if (m.type === 'refresh') { if (m.toast) toast(m.toast); softRefresh(); }
     if (m.type === 'hello' && m.build) newVersionCheck(m.build);
@@ -1907,7 +1909,8 @@ async function callPage(aid) {
   const cam = btn(lv && !lv.enabled ? 'Camera on' : 'Camera off', 'btn-ghost', () => { const t = S.call && S.call.local && S.call.local.getVideoTracks()[0]; if (t) { t.enabled = !t.enabled; cam.querySelector('span').textContent = t.enabled ? 'Camera off' : 'Camera on'; const sv = $('#selfVid'); if (sv) sv.classList.toggle('off', !t.enabled); } else toast('No camera is connected to this visit', true); }, 'video');
   const end = btn('End visit', 'btn-danger', () => { wsSend({ type: 'hangup' }); cleanupCall(); go(backTo); });
   const help = btn('Video help', 'btn-ghost', () => openCallReport(), 'shield');
-  if (S.meta && S.meta.videoProvider === 'daily') ctrl.append(end, help); else ctrl.append(mic, cam, end, help);
+  const pip = pipSupported() ? btn('Float', 'btn-ghost', () => togglePip(), 'pip') : null;
+  if (S.meta && S.meta.videoProvider === 'daily') ctrl.append(end, help); else ctrl.append(...[mic, cam, pip, end, help].filter(Boolean));
   grid.querySelector('#cForm').onsubmit = e => { e.preventDefault(); const i = grid.querySelector('#cIn'); const t = i.value.trim(); if (!t) return; addChat('You', t, true); wsSend({ type: 'chat', body: t }); i.value = ''; };
   const page = wrap(head, grid);
   const vp = S.meta && S.meta.videoProvider;
@@ -1942,6 +1945,7 @@ async function attachStream(sel, stream, call) {
       v.muted = true;   // the picture is always muted, so it can always restart; sound plays from its own element below
       try { await v.play(); } catch {}
       paintToCanvas(v);
+      if (!self) preparePip();
       if (!self && stream.getAudioTracks().length) {
         let au = document.getElementById('remoteAudW');
         if (!au) { au = document.createElement('audio'); au.id = 'remoteAudW'; au.autoplay = true; au.setAttribute('playsinline', ''); au.hidden = true; document.body.append(au); }
@@ -2114,7 +2118,7 @@ async function startLiveKit(a) {
     call.remote.addTrack(track.mediaStreamTrack);
     showRemote(true);
     /* LiveKit's own attach() handles Safari and iPhone playback rules; sound plays through its own hidden element */
-    if (track.kind === 'video') { const rv = $('#remoteVid'); if (rv) { rv.muted = true; rv.setAttribute('playsinline', ''); track.attach(rv); rv.play().catch(() => {}); paintToCanvas(rv); } }
+    if (track.kind === 'video') { const rv = $('#remoteVid'); if (rv) { rv.muted = true; rv.setAttribute('playsinline', ''); track.attach(rv); rv.play().catch(() => {}); paintToCanvas(rv); preparePip(); } }
     else {
       const old = document.getElementById('remoteAud'); if (old) old.remove();
       const el = track.attach(); el.id = 'remoteAud'; el.hidden = true; document.body.append(el);
@@ -2167,6 +2171,64 @@ async function startDaily(a) {
   } catch (e) { setCallStatus('Video could not start'); const ph = $('#cPh'); if (ph) ph.lastElementChild.textContent = e.message; }
 }
 /* ---------- the floating call window: the live video keeps running while you use the rest of the app ---------- */
+/* ---------- switching to another app on a phone ----------
+   Phones pause a web page's camera and sound when another app is opened. Three things soften that:
+   picture-in-picture keeps the other person's video and voice going over other apps; the other person is told
+   you switched apps instead of seeing a frozen picture; and your camera and microphone restart by themselves when you come back. */
+const pipVideo = () => document.getElementById('remoteVid');
+function pipSupported() { const v = document.createElement('video'); return !!(document.pictureInPictureEnabled || v.webkitSupportsPresentationMode); }
+async function togglePip() {
+  const v = pipVideo(); if (!v || v.hidden || !v.videoWidth) return toast('Picture-in-picture starts once the other person\'s video is showing', true);
+  try {
+    if (document.pictureInPictureElement) return await document.exitPictureInPicture();
+    if (v.requestPictureInPicture) { v.disablePictureInPicture = false; await v.requestPictureInPicture(); }
+    else if (v.webkitSetPresentationMode) v.webkitSetPresentationMode(v.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture');
+    toast('You can switch apps now. The video keeps playing in the small window.');
+  } catch (e) { toast('This browser would not open picture-in-picture', true); }
+}
+function preparePip() {
+  const v = pipVideo(); if (!v) return;
+  v.setAttribute('autopictureinpicture', ''); try { v.autoPictureInPicture = true; } catch {}   // Safari floats it automatically when you leave
+  try { navigator.mediaSession && navigator.mediaSession.setActionHandler('enterpictureinpicture', () => togglePip()); } catch {}   // Chrome's automatic picture-in-picture for calls
+}
+function showPresence(m) {
+  const away = m.state === 'away', name = (m.fromName || 'The other person').split(' ')[0] === 'Dr.' ? m.fromName : (m.fromName || 'The other person').split(' ')[0];
+  const st = (S.call && S.call.stageEl) || $('.stage'); if (!st) return;
+  let b = st.querySelector('.awaynote');
+  if (away) { if (!b) { b = h('<div class="awaynote"></div>'); st.append(b); } b.textContent = name + ' switched to another app. Their video will continue when they come back.'; }
+  else if (b) b.remove();
+  if (S.call && S.call.dock) S.call.dock.querySelector('.cd-t').textContent = away ? name + ' is in another app' : (S.call.otherName ? 'Visit with ' + S.call.otherName : 'Video visit');
+}
+async function recoverLocalMedia() {
+  const c = S.call; if (!c || !c.local || c.recovering) return;
+  const vt = c.local.getVideoTracks()[0], at = c.local.getAudioTracks()[0];
+  const bad = t => t && (t.readyState === 'ended' || t.muted);
+  if (!bad(vt) && !bad(at)) return;
+  c.recovering = true;
+  try {
+    const fresh = await getMedia(); if (S.call !== c) { fresh.getTracks().forEach(t => t.stop()); return; }
+    for (const nt of fresh.getTracks()) {
+      const old = c.local.getTracks().find(t => t.kind === nt.kind);
+      nt.enabled = old ? old.enabled : true;
+      if (c.room && window.LivekitClient) {   // LiveKit: swap the published track
+        const pub = [...c.room.localParticipant.trackPublications.values()].find(p => p.kind === nt.kind);
+        if (pub && pub.track && pub.track.replaceTrack) await pub.track.replaceTrack(nt);
+        else await c.room.localParticipant.publishTrack(nt, { source: nt.kind === 'video' ? LivekitClient.Track.Source.Camera : LivekitClient.Track.Source.Microphone });
+      } else if (c.pc) { const snd = c.pc.getSenders().find(x => x.track && x.track.kind === nt.kind); if (snd) await snd.replaceTrack(nt); }
+      if (old) { c.local.removeTrack(old); old.stop(); }
+      c.local.addTrack(nt);
+    }
+    const sv = $('#selfVid'); if (sv) { sv.srcObject = c.local; sv.play().catch(() => {}); }
+  } catch (e) { toast('Your camera could not restart. Tap Video help, then Restart my camera.', true); }
+  finally { c.recovering = false; }
+}
+document.addEventListener('visibilitychange', () => {
+  if (!S.call) return;
+  if (document.visibilityState === 'hidden') { wsSend({ type: 'presence', state: 'away' }); S.call.hiddenAt = Date.now(); return; }
+  wsSend({ type: 'presence', state: 'back' });
+  replayMedia(S.call.stageEl || $('.stage'));
+  setTimeout(recoverLocalMedia, 1500);   // the phone usually hands the camera back by itself; if not, start it again
+});
 function replayMedia(el) {
   const list = [...(el ? el.querySelectorAll('video') : []), ...document.querySelectorAll('#remoteAud, #remoteAudW')];
   list.forEach(v => { if (v.paused && (v.srcObject || v.src)) { if (v.tagName === 'VIDEO') v.muted = true; v.play().catch(() => { if (v.tagName === 'AUDIO') showSoundBtn(v); }); } });
@@ -2195,7 +2257,7 @@ function dockCall() {
   const mic = iconBtn('mic', 'Mute', b => { const t = tr('Audio'); if (!t) return; t.enabled = !t.enabled; b.classList.toggle('off', !t.enabled); b.title = b.ariaLabel = t.enabled ? 'Mute' : 'Unmute'; });
   const cam = iconBtn('video', 'Camera off', b => { const t = tr('Video'); if (!t) return toast('No camera is connected to this visit', true); t.enabled = !t.enabled; b.classList.toggle('off', !t.enabled); b.title = b.ariaLabel = t.enabled ? 'Camera off' : 'Camera on'; const sv = $('#selfVid'); if (sv) sv.classList.toggle('off', !t.enabled); });
   if (a0 && !a0.enabled) mic.classList.add('off'); if (v0 && !v0.enabled) cam.classList.add('off');
-  ctrl.append(iconBtn('expand', 'Back to the full visit', () => go('call/' + c.id)), ...(c.daily ? [] : [mic, cam]),
+  ctrl.append(iconBtn('expand', 'Back to the full visit', () => go('call/' + c.id)), ...(c.daily ? [] : [mic, cam]), ...(!c.daily && pipSupported() ? [iconBtn('pip', 'Float over other apps', () => togglePip())] : []),
     iconBtn('phoneoff', 'End visit', async () => { if (!await confirmDialog('End the video visit?', 'This hangs up for both of you.', 'End visit', 'btn-danger')) return; wsSend({ type: 'hangup' }); cleanupCall(); toast('Video visit ended'); }, 'end'));
   document.body.append(d); c.dock = d;
   makeDraggable(d);
@@ -2244,6 +2306,7 @@ function cleanupCall() {
   S.call = null;
   if (c.dock) { c.dock.remove(); c.dock = null; }
   if (c.watch) clearInterval(c.watch);
+  try { if (document.pictureInPictureElement) document.exitPictureInPicture(); } catch {}
   document.querySelectorAll('#remoteAud, #remoteAudW').forEach(x => { try { x.srcObject = null; } catch {} x.remove(); });
   hideSoundBtn();
   c.stageEl = null;
