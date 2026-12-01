@@ -974,6 +974,23 @@ app.get('/api/patients/:id/chart', auth, CLIN, (req, res) => {
     documents: db.filter('documents', d => d.ownerId === p.id && d.kind === 'patient' && !d.deleted).sort((a, b) => b.uploadedAt - a.uploadedAt).map(docView)
   });
 });
+/* the health file as a PDF (works where the browser's print dialog does not, e.g. the iPhone home-screen app) */
+const filePdf = require('./filepdf');
+function sendFilePdf(req, res, p, forDoctor) {
+  const F = patientFile(p, req.user);
+  if (forDoctor) F.patient = publicUser(p);
+  const name = (p.name || 'patient').replace(/[^\w]+/g, '-') + '-health-file.pdf';
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', (req.query.inline ? 'inline' : 'attachment') + '; filename="' + name + '"');
+  res.setHeader('Cache-Control', 'no-store');
+  filePdf(F, { forDoctor, baseUrl: BASE_URL }).pipe(res);
+}
+app.get('/api/me/file.pdf', auth, PAT, (req, res) => { audit(req.user, 'Downloaded own health file (PDF)', '', { patientId: req.user.id }); sendFilePdf(req, res, req.user, false); });
+app.get('/api/patients/:id/file.pdf', auth, CLIN, (req, res) => {
+  const p = patientFor(req, res); if (!p) return;
+  audit(req.user, 'Downloaded patient file (PDF)', p.name, { patientId: p.id });
+  sendFilePdf(req, res, p, true);
+});
 app.get('/api/patients/:id/file', auth, CLIN, (req, res) => {
   const p = patientFor(req, res); if (!p) return;
   audit(req.user, 'Opened patient file', p.name, { patientId: p.id });

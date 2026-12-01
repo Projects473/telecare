@@ -460,7 +460,7 @@ function healthFileView(F, { forDoctor } = {}) {
 PV.file = async () => {
   const F = await api('/me/file');
   const v = healthFileView(F);
-  v.querySelector('.actions').append(btn('Print or save as PDF', 'btn-ghost btn-sm', () => window.print(), 'doc'), h(`<a class="btn btn-primary btn-sm" href="#/documents">${ic('upload', 15)}<span>Add documents</span></a>`));
+  v.querySelector('.actions').append(btn('Download PDF', 'btn-ghost btn-sm', () => savePdf('/api/me/file.pdf', 'my-health-file.pdf'), 'download'), h(`<a class="btn btn-primary btn-sm" href="#/documents">${ic('upload', 15)}<span>Add documents</span></a>`));
   return wrap(pageHead('My health', 'My health file', 'Everything in your record in one place: history, visits, results, medicines and documents. Share it by asking your doctor to refer you.'), v);
 };
 
@@ -490,7 +490,7 @@ async function patientFilePage(id) {
   const acts = v.querySelector('.actions');
   if (F.readOnly) acts.append(h(`<span class="pill info">Shared with you (read-only)</span>`));
   else acts.append(btn('Open chart', 'btn-ghost btn-sm', () => go('chart/' + id), 'heart'), btn('Share with a doctor', 'btn-primary btn-sm', () => shareFileDialog(F.patient), 'send'));
-  acts.append(btn('Print', 'btn-ghost btn-sm', () => window.print(), 'doc'));
+  acts.append(btn('Download PDF', 'btn-ghost btn-sm', () => savePdf('/api/patients/' + id + '/file.pdf', 'patient-file.pdf'), 'download'));
   return wrap(h(`<a class="linkbtn noprint" href="#/files" style="display:inline-flex;align-items:center;gap:4px;margin-bottom:12px">${ic('back', 15)} Patient files</a>`), v);
 }
 function shareFileDialog(p) {
@@ -1518,3 +1518,11 @@ CV.fees = async () => {
   const form = page.querySelector('form.stack'); if (form) form.after(c), c.style.marginTop = '16px'; else page.append(c);
   return page;
 };
+
+/* PDFs: download the file; in the iPhone home-screen app, where downloads are unreliable, open it so it can be saved or shared */
+async function savePdf(url, name) {
+  const standalone = window.navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+  if (standalone && /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) && 'ontouchend' in document) { const w = window.open(url + '?inline=1', '_blank'); if (w) return; }
+  toast('Preparing your PDF…');
+  await downloadFile(url, name);
+}

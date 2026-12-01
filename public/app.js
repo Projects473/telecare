@@ -8,6 +8,9 @@ const h = html => { const t = document.createElement('template'); t.innerHTML = 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 const IC = {
   home: '<path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+  expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+  phoneoff: '<path d="M3 15.5c5-4.6 13-4.6 18 0l-2.2 2.6-3.3-1.6v-2.6a13 13 0 0 0-7 0v2.6l-3.3 1.6Z"/>',
   cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
   msg: '<path d="M4 5h16v11H9l-5 4z"/>',
   flask: '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/><path d="M7.5 15h9"/>',
@@ -372,7 +375,7 @@ async function render() {
   const views = { clinician: CV, admin: AV, patient: PV, pharmacist: RV, owner: OV }[S.user.role];
   const fn = views[name];
   if (!fn) { location.replace('#/' + defaultRoute()); return; }
-  if (name !== 'call' && S.call) cleanupCall();
+  if (S.call) { if (name !== 'call') dockCall(); else if (param !== S.call.id) cleanupCall(); }   // a live call follows you around the app until End visit
   closeModal();
   const key = name + '/' + (param || ''), changed = key !== S.lastRoute; S.lastRoute = key;
   drawNav(); drawTabbar();
@@ -396,7 +399,7 @@ async function softRefresh() {
   S.bg = true;
   try {
     await refreshSummary();
-    if (S.call || S.modal) return;
+    if ((S.call && route().name === 'call') || S.modal) return;
     const { name } = route();
     const a = document.activeElement;
     if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName) && a.value) return;
@@ -438,7 +441,7 @@ function connectWS() {
   S.ws = ws;
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
-    if (['peer_joined', 'offer', 'answer', 'ice', 'chat', 'hangup', 'peer_left', 'joined', 'join_denied', 'replaced'].includes(m.type)) { if (S.call && S.call.onSignal) S.call.onSignal(m); return; }
+    if (['peer_joined', 'offer', 'answer', 'ice', 'chat', 'hangup', 'peer_left', 'joined', 'join_denied', 'replaced'].includes(m.type)) { if (S.call && S.call.onSignal) S.call.onSignal(m); if (m.type === 'hangup' && S.call && S.call.dock) { S.call.dock.querySelector('.cd-t').textContent = 'The other person ended the visit'; S.call.dock.classList.add('ended'); } return; }
     if (m.type === 'refresh') { if (m.toast) toast(m.toast); softRefresh(); }
     if (m.type === 'hello' && m.build) newVersionCheck(m.build);
   };
@@ -1329,7 +1332,7 @@ CV.encounter = async aid => {
 
   const headActs = [];
   if (!done && a.status !== 'cancelled') {
-    if (a.visitType !== 'Home visit') headActs.push(btn('Start video', 'btn-ghost', async () => { const n = $('#enc_note'), i = $('#enc_inst'); if (n) { try { await api('/appointments/' + a.id, { method: 'PATCH', body: { note: n.value, instructions: i.value } }); } catch {} } go('call/' + a.id); }, 'video'));
+    if (a.visitType !== 'Home visit') headActs.push(btn(S.call && S.call.id === a.id ? 'Back to video' : 'Start video', 'btn-ghost', async () => { const n = $('#enc_note'), i = $('#enc_inst'); if (n) { try { await api('/appointments/' + a.id, { method: 'PATCH', body: { note: n.value, instructions: i.value } }); } catch {} } go('call/' + a.id); }, 'video'));
     if (a.status !== 'in_progress') headActs.push(btn('Mark in progress', 'btn-ghost', async () => { await api('/appointments/' + a.id, { method: 'PATCH', body: { status: 'in_progress' } }); toast('Visit in progress'); render(); }));
   }
   const head = pageHead(fmtDT(a.start) + ' · ' + a.visitType, a.reason, `${statusPill(a.status)} ${a.urgent ? '<span class="pill crit">Flagged urgent at check-in</span>' : ''}`, headActs);
@@ -1869,7 +1872,7 @@ async function callPage(aid) {
   if (isClin && ['scheduled', 'checked_in'].includes(a.status)) { api('/appointments/' + a.id, { method: 'PATCH', body: { status: 'in_progress' } }).catch(() => {}); }
   const other = isClin ? a.patient.name : a.clinician.name;
   const backTo = isClin ? 'encounter/' + a.id : 'visits';
-  const head = pageHead('Secure video visit', other, esc(a.reason), [btn(isClin ? 'Back to visit note' : 'Leave', 'btn-ghost', () => { cleanupCall(); go(backTo); })]);
+  const head = pageHead('Secure video visit', other, esc(a.reason), [btn(isClin ? 'Back to visit note' : 'Back to my visits', 'btn-ghost', () => go(backTo), 'back')]);
   const grid = h(`<div class="callgrid"><div><div class="stage">
     <div class="status" id="cStatus"><i></i><span id="cStatusT">Starting camera…</span></div>
     <div class="ph" id="cPh"><div><div class="avatar">${esc(initials(other))}</div>Waiting for ${esc(other.split(' ')[0] === 'Dr.' ? other : other.split(' ')[0])} to join…</div></div>
@@ -1878,21 +1881,28 @@ async function callPage(aid) {
     <div class="card callchat"><div class="card-head" style="padding-bottom:10px;border-bottom:1px solid var(--border)"><h3>Chat</h3></div><div class="log" id="cLog"></div>
     <form class="composer" id="cForm"><input type="text" id="cIn" placeholder="Type a message…" autocomplete="off" aria-label="Chat message"><button class="btn btn-primary btn-sm" type="submit">Send</button></form></div></div>`);
   const ctrl = grid.querySelector('#cCtrl');
-  const mic = btn('Mute', 'btn-ghost', () => { const t = S.call && S.call.local && S.call.local.getAudioTracks()[0]; if (t) { t.enabled = !t.enabled; mic.querySelector('span').textContent = t.enabled ? 'Mute' : 'Unmute'; } });
-  const cam = btn('Camera off', 'btn-ghost', () => { const t = S.call && S.call.local && S.call.local.getVideoTracks()[0]; if (t) { t.enabled = !t.enabled; cam.querySelector('span').textContent = t.enabled ? 'Camera off' : 'Camera on'; const sv = $('#selfVid'); if (sv) sv.classList.toggle('off', !t.enabled); } else toast('No camera is connected to this visit', true); }, 'video');
+  const live = S.call && S.call.id === a.id ? S.call : null, la = live && live.local && live.local.getAudioTracks()[0], lv = live && live.local && live.local.getVideoTracks()[0];
+  const mic = btn(la && !la.enabled ? 'Unmute' : 'Mute', 'btn-ghost', () => { const t = S.call && S.call.local && S.call.local.getAudioTracks()[0]; if (t) { t.enabled = !t.enabled; mic.querySelector('span').textContent = t.enabled ? 'Mute' : 'Unmute'; } });
+  const cam = btn(lv && !lv.enabled ? 'Camera on' : 'Camera off', 'btn-ghost', () => { const t = S.call && S.call.local && S.call.local.getVideoTracks()[0]; if (t) { t.enabled = !t.enabled; cam.querySelector('span').textContent = t.enabled ? 'Camera off' : 'Camera on'; const sv = $('#selfVid'); if (sv) sv.classList.toggle('off', !t.enabled); } else toast('No camera is connected to this visit', true); }, 'video');
   const end = btn('End visit', 'btn-danger', () => { wsSend({ type: 'hangup' }); cleanupCall(); go(backTo); });
   const help = btn('Video help', 'btn-ghost', () => openCallReport(), 'shield');
   if (S.meta && S.meta.videoProvider === 'daily') ctrl.append(end, help); else ctrl.append(mic, cam, end, help);
   grid.querySelector('#cForm').onsubmit = e => { e.preventDefault(); const i = grid.querySelector('#cIn'); const t = i.value.trim(); if (!t) return; addChat('You', t, true); wsSend({ type: 'chat', body: t }); i.value = ''; };
   const page = wrap(head, grid);
   const vp = S.meta && S.meta.videoProvider;
-  S.onMount = () => (vp === 'daily' ? startDaily(a) : vp === 'livekit' ? startLiveKit(a) : startCall(a));
+  S.onMount = () => {
+    if (S.call && S.call.id === a.id && S.call.stageEl) return undockCall();   // coming back to a call that kept running
+    const r = vp === 'daily' ? startDaily(a) : vp === 'livekit' ? startLiveKit(a) : startCall(a);
+    if (S.call) { S.call.otherName = other; S.call.backTo = backTo; }
+    return r;
+  };
   S.lastActive = Date.now();
   try { const { messages } = await api('/appointments/' + aid + '/callmessages'); setTimeout(() => messages.forEach(m => addChat(m.fromName, m.body, m.fromId === S.user.id)), 0); } catch {}
   return page;
 }
 function addChat(name, body, mine) {
-  const log = $('#cLog'); if (!log) return;
+  const log = $('#cLog');
+  if (!log) { if (!mine && S.call && S.call.dock) { const b = S.call.dock.querySelector('.cd-badge'); b.hidden = false; b.textContent = (Number(b.textContent) || 0) + 1; toast('New visit chat from ' + name); } return; }
   log.append(h(`<div class="bubble ${mine ? 'me' : 'them'}" style="max-width:88%;padding:8px 12px;font-size:13.5px">${mine ? '' : `<div class="small" style="font-weight:700;opacity:.75">${esc(name)}</div>`}${esc(body)}</div>`));
   log.scrollTop = log.scrollHeight;
 }
@@ -2132,9 +2142,43 @@ async function startDaily(a) {
     call.frame = f; call.joined = true;
   } catch (e) { setCallStatus('Video could not start'); const ph = $('#cPh'); if (ph) ph.lastElementChild.textContent = e.message; }
 }
+/* ---------- the floating call window: the live video keeps running while you use the rest of the app ---------- */
+function replayMedia(el) { if (el) el.querySelectorAll('video, audio').forEach(v => { if (v.paused) v.play().catch(() => {}); }); }
+function dockCall() {
+  const c = S.call; if (!c || c.dock) return;
+  const st = c.stageEl && !c.stageEl.isConnected ? c.stageEl : $('.stage');
+  if (!st) return;
+  c.stageEl = st;
+  const d = h(`<div class="calldock" role="region" aria-label="Video visit in progress">
+    <div class="cd-head"><span class="cd-dot"></span><span class="cd-t">${esc(c.otherName ? 'Visit with ' + c.otherName : 'Video visit')}</span><span class="cd-badge" hidden></span></div>
+    <button type="button" class="cd-stage" aria-label="Return to the full video visit"></button><div class="cd-ctrl"></div></div>`);
+  d.querySelector('.cd-stage').append(st);
+  d.querySelector('.cd-stage').onclick = () => go('call/' + c.id);
+  const ctrl = d.querySelector('.cd-ctrl');
+  const tr = k => S.call && S.call.local && S.call.local['get' + k + 'Tracks']()[0];
+  const iconBtn = (icon, label, fn, cls = '') => { const b = h(`<button type="button" class="cd-btn ${cls}" aria-label="${label}" title="${label}">${ic(icon, 17)}</button>`); b.onclick = e => { e.stopPropagation(); fn(b); }; return b; };
+  const a0 = tr('Audio'), v0 = tr('Video');
+  const mic = iconBtn('mic', 'Mute', b => { const t = tr('Audio'); if (!t) return; t.enabled = !t.enabled; b.classList.toggle('off', !t.enabled); b.title = b.ariaLabel = t.enabled ? 'Mute' : 'Unmute'; });
+  const cam = iconBtn('video', 'Camera off', b => { const t = tr('Video'); if (!t) return toast('No camera is connected to this visit', true); t.enabled = !t.enabled; b.classList.toggle('off', !t.enabled); b.title = b.ariaLabel = t.enabled ? 'Camera off' : 'Camera on'; const sv = $('#selfVid'); if (sv) sv.classList.toggle('off', !t.enabled); });
+  if (a0 && !a0.enabled) mic.classList.add('off'); if (v0 && !v0.enabled) cam.classList.add('off');
+  ctrl.append(iconBtn('expand', 'Back to the full visit', () => go('call/' + c.id)), ...(c.daily ? [] : [mic, cam]),
+    iconBtn('phoneoff', 'End visit', async () => { if (!await confirmDialog('End the video visit?', 'This hangs up for both of you.', 'End visit', 'btn-danger')) return; wsSend({ type: 'hangup' }); cleanupCall(); toast('Video visit ended'); }, 'end'));
+  document.body.append(d); c.dock = d;
+  replayMedia(st);
+}
+function undockCall() {
+  const c = S.call; if (!c) return;
+  const ns = $('.stage');
+  if (c.stageEl && ns && ns !== c.stageEl) ns.replaceWith(c.stageEl);
+  if (c.dock) { c.dock.remove(); c.dock = null; }
+  replayMedia(c.stageEl);
+  setCallStatus($('#remoteVid') && !$('#remoteVid').hidden ? 'Connected' : 'Waiting for the other person to join…', $('#remoteVid') && !$('#remoteVid').hidden);
+}
 function cleanupCall() {
   const c = S.call; if (!c) return;
   S.call = null;
+  if (c.dock) { c.dock.remove(); c.dock = null; }
+  c.stageEl = null;
   if (c.frame) { try { c.frame.src = 'about:blank'; c.frame.remove(); } catch {} }
   if (c.room) { try { c.room.disconnect(); } catch {} }
   wsSend({ type: 'leave' });
