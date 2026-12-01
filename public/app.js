@@ -1951,6 +1951,7 @@ async function attachStream(sel, stream, call) {
         if (!au) { au = document.createElement('audio'); au.id = 'remoteAudW'; au.autoplay = true; au.setAttribute('playsinline', ''); au.hidden = true; document.body.append(au); }
         if (au.srcObject !== stream) au.srcObject = stream;
         try { await au.play(); hideSoundBtn(); } catch { showSoundBtn(au); }
+        preparePip();
       }
       return;
     }
@@ -2123,6 +2124,7 @@ async function startLiveKit(a) {
       const old = document.getElementById('remoteAud'); if (old) old.remove();
       const el = track.attach(); el.id = 'remoteAud'; el.hidden = true; document.body.append(el);
       el.play().then(hideSoundBtn).catch(() => showSoundBtn(el));
+      preparePip();
     }
   };
   room.on(LK.RoomEvent.TrackSubscribed, track => addTrack(track));
@@ -2177,19 +2179,48 @@ async function startDaily(a) {
    you switched apps instead of seeing a frozen picture; and your camera and microphone restart by themselves when you come back. */
 const pipVideo = () => document.getElementById('remoteVid');
 function pipSupported() { const v = document.createElement('video'); return !!(document.pictureInPictureEnabled || v.webkitSupportsPresentationMode); }
-async function togglePip() {
-  const v = pipVideo(); if (!v || v.hidden || !v.videoWidth) return toast('Picture-in-picture starts once the other person\'s video is showing', true);
-  try {
-    if (document.pictureInPictureElement) return await document.exitPictureInPicture();
-    if (v.requestPictureInPicture) { v.disablePictureInPicture = false; await v.requestPictureInPicture(); }
-    else if (v.webkitSetPresentationMode) v.webkitSetPresentationMode(v.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture');
-    toast('You can switch apps now. The video keeps playing in the small window.');
-  } catch (e) { toast('This browser would not open picture-in-picture', true); }
+/* Picture-in-picture has its own player: it carries the other person's picture AND voice (iPhone Safari only floats a
+   video that plays with sound), it sits on the page body so it never moves, and it is already playing before you tap Float,
+   because Safari only allows picture-in-picture straight from the tap. While it floats, the separate sound player is muted. */
+const remoteSoundEls = () => [...document.querySelectorAll('#remoteAud, #remoteAudW')];
+function remoteStream() {
+  const rv = pipVideo(), vs = rv && rv.srcObject, tracks = [];
+  if (vs) vs.getVideoTracks().forEach(t => tracks.push(t));
+  remoteSoundEls().forEach(a => a.srcObject && a.srcObject.getAudioTracks().forEach(t => { if (!tracks.includes(t)) tracks.push(t); }));
+  if (vs) vs.getAudioTracks().forEach(t => { if (!tracks.includes(t)) tracks.push(t); });
+  return tracks.length ? tracks : null;
 }
+const pipActive = () => { const v = document.getElementById('pipVid'); return !!v && (document.pictureInPictureElement === v || v.webkitPresentationMode === 'picture-in-picture'); };
+function pipSound(on) { const v = document.getElementById('pipVid'); if (!v) return; v.muted = !on; remoteSoundEls().forEach(a => { a.muted = on; if (!on && a.paused) a.play().catch(() => {}); }); }
 function preparePip() {
-  const v = pipVideo(); if (!v) return;
-  v.setAttribute('autopictureinpicture', ''); try { v.autoPictureInPicture = true; } catch {}   // Safari floats it automatically when you leave
+  const tracks = remoteStream(); if (!tracks) return;
+  let v = document.getElementById('pipVid');
+  if (!v) {
+    v = document.createElement('video'); v.id = 'pipVid'; v.className = 'pipvid'; v.muted = true; v.autoplay = true; v.playsInline = true;
+    v.setAttribute('playsinline', ''); v.setAttribute('webkit-playsinline', ''); v.setAttribute('autopictureinpicture', ''); v.setAttribute('aria-hidden', 'true');
+    try { v.autoPictureInPicture = true; } catch {}
+    const back = () => { if (!pipActive()) pipSound(false); }, fwd = () => { if (pipActive()) pipSound(true); };
+    v.addEventListener('enterpictureinpicture', fwd); v.addEventListener('leavepictureinpicture', back); v.addEventListener('webkitpresentationmodechanged', () => (pipActive() ? fwd() : back()));
+    document.body.append(v);
+  }
+  const cur = v.srcObject ? v.srcObject.getTracks() : [];
+  if (cur.length !== tracks.length || tracks.some(t => !cur.includes(t))) v.srcObject = new MediaStream(tracks);
+  if (v.paused) v.play().catch(() => {});
   try { navigator.mediaSession && navigator.mediaSession.setActionHandler('enterpictureinpicture', () => togglePip()); } catch {}   // Chrome's automatic picture-in-picture for calls
+}
+function togglePip() {   // not async: Safari only opens picture-in-picture directly inside the tap
+  preparePip();
+  const v = document.getElementById('pipVid');
+  if (!v || !v.srcObject || !v.srcObject.getVideoTracks().length) return toast('Picture-in-picture starts once the other person\'s video is showing', true);
+  const fail = e => { pipSound(false); toast('Picture-in-picture did not start (' + ((e && (e.name + ': ' + e.message)) || 'not supported') + '). Please send this message to support.', true); };
+  try {
+    if (pipActive()) { if (document.exitPictureInPicture && document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {}); else v.webkitSetPresentationMode('inline'); return; }
+    pipSound(true); v.play().catch(() => {});
+    if (v.webkitSupportsPresentationMode && v.webkitSupportsPresentationMode('picture-in-picture')) v.webkitSetPresentationMode('picture-in-picture');   // Safari, iPhone and iPad
+    else if (v.requestPictureInPicture) v.requestPictureInPicture().catch(fail);
+    else return fail();
+    toast('You can switch apps now. The other person keeps playing in the small window.');
+  } catch (e) { fail(e); }
 }
 function showPresence(m) {
   const away = m.state === 'away', name = (m.fromName || 'The other person').split(' ')[0] === 'Dr.' ? m.fromName : (m.fromName || 'The other person').split(' ')[0];
@@ -2231,7 +2262,8 @@ document.addEventListener('visibilitychange', () => {
 });
 function replayMedia(el) {
   const list = [...(el ? el.querySelectorAll('video') : []), ...document.querySelectorAll('#remoteAud, #remoteAudW')];
-  list.forEach(v => { if (v.paused && (v.srcObject || v.src)) { if (v.tagName === 'VIDEO') v.muted = true; v.play().catch(() => { if (v.tagName === 'AUDIO') showSoundBtn(v); }); } });
+  const pv = document.getElementById('pipVid'); if (pv) list.push(pv);
+  list.forEach(v => { if (v.paused && (v.srcObject || v.src)) { if (v.tagName === 'VIDEO' && v.id !== 'pipVid') v.muted = true; v.play().catch(() => { if (v.tagName === 'AUDIO') showSoundBtn(v); }); } });
 }
 /* keep a live call moving: restart anything the browser paused (page changes, app switching, Safari power saving) */
 function callWatchdog() {
@@ -2307,6 +2339,7 @@ function cleanupCall() {
   if (c.dock) { c.dock.remove(); c.dock = null; }
   if (c.watch) clearInterval(c.watch);
   try { if (document.pictureInPictureElement) document.exitPictureInPicture(); } catch {}
+  const pv = document.getElementById('pipVid'); if (pv) { try { if (pv.webkitPresentationMode === 'picture-in-picture') pv.webkitSetPresentationMode('inline'); pv.srcObject = null; } catch {} pv.remove(); }
   document.querySelectorAll('#remoteAud, #remoteAudW').forEach(x => { try { x.srcObject = null; } catch {} x.remove(); });
   hideSoundBtn();
   c.stageEl = null;

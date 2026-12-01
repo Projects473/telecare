@@ -739,3 +739,5 @@ body.noscroll{overflow:hidden}
 /* v5.25: other person switched apps */
 .stage .awaynote{position:absolute;left:12px;right:12px;bottom:12px;z-index:4;background:rgba(0,0,0,.62);color:#fff;font-size:13px;font-weight:600;padding:9px 12px;border-radius:10px;text-align:center}
 .calldock .stage .awaynote{font-size:10.5px;padding:5px 7px;left:6px;right:6px;bottom:6px}
+/* v5.26: the picture-in-picture player stays on the page (tiny and see-through) so the browser can float it */
+.pipvid{position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:.01;pointer-events:none;z-index:1}
