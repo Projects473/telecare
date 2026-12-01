@@ -84,6 +84,7 @@ app.use((req, res, next) => {
   next();
 });
 app.use(SEC.headers);
+app.use(/^\/api\/patients\/[^/]+\/fhir\/preview$/, express.json({ limit: '6mb' }));   // FHIR files can be large
 app.use(express.json({ limit: '200kb' }));
 app.use(cookieParser());
 app.use('/api', (req, res, next) => {   // CSRF: state-changing calls must come from our own origin
@@ -101,7 +102,7 @@ const str = (v, max = 2000) => String(v == null ? '' : v).trim().slice(0, max);
 const money = n => 'EC$' + Number(n || 0).toFixed(2);
 const SECRET_FIELDS = ['passHash', 'mfa', 'mfaPending', 'failedLogins', 'lockedUntil', 'lastTotpStep'];
 const validEmail = e => /^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/.test(e);
-const nameOf = id => { const u = db.get('users', id); return u ? u.name : 'Unknown'; };
+const nameOf = id => { const u = db.get('users', id); if (u) return u.name; const s = id && String(id).startsWith('sys_') && db.get('systems', id); return s ? s.name + ' (connected system)' : 'Unknown'; };
 const isSelfPay = p => /self|out of pocket/i.test((p && p.insurer) || 'Self-pay');
 const fmtWhen = t => new Date(t).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true, timeZone: process.env.TZ || 'America/Grenada' });
 
@@ -566,7 +567,9 @@ app.post('/api/notifications/read', auth, (req, res) => {
 /* ---------------- patient rights ---------------- */
 app.get('/api/me/access-log', auth, PAT, (req, res) => {
   const list = db.all('audit').filter(e => e.patientId === req.user.id && e.uid !== req.user.id).slice(-200).reverse()
-    .map(e => { const u = db.get('users', e.uid) || {}; return { at: e.at, action: e.action, who: u.name || 'System', role: u.role || '', where: u.pharmacy || practiceName(u.practiceId) || '', flag: e.flag || null }; });
+    .map(e => { const u = db.get('users', e.uid) || {}; const sys = !u.id && e.uid && db.get('systems', e.uid);
+      if (sys) return { at: e.at, action: e.action.replace(/ by .*$/, ''), who: sys.name, role: 'connected system', where: sys.organization || '', flag: e.flag || null };
+      return { at: e.at, action: e.action, who: u.name || 'System', role: u.role || '', where: u.pharmacy || practiceName(u.practiceId) || '', flag: e.flag || null }; });
   res.json({ entries: list });
 });
 function patientFile(p, viewer) {
@@ -974,17 +977,17 @@ app.get('/api/patients/:id/file', auth, CLIN, (req, res) => {
 
 function cleanList(arr, fields) {
   if (!Array.isArray(arr)) return null;
-  return arr.slice(0, 100).map(x => { const o = { id: str(x.id, 40) || db.id('c') }; fields.forEach(f => o[f] = str(x[f], 200)); return o; });
+  return arr.slice(0, 100).map(x => { const o = { id: str(x.id, 40) || db.id('c') }; fields.forEach(f => { const v = str(x[f], 200); if (f !== 'source' || v) o[f] = v; }); return o; });
 }
 app.patch('/api/patients/:id', auth, (req, res) => {
   if (!['clinician', 'admin', 'patient'].includes(req.user.role)) return res.status(403).json({ error: 'You do not have access to this' });
   const p = patientFor(req, res, null, { write: true }); if (!p) return;
   const b = req.body || {}, patch = {}, me = req.user;
   if (me.role === 'clinician') {
-    const c = cleanList(b.conditions, ['name', 'code', 'since']); if (c) patch.conditions = c;
-    const a = cleanList(b.allergies, ['name', 'reaction', 'severity']); if (a) patch.allergies = a;
-    const m = cleanList(b.meds, ['name', 'dose', 'freq', 'status']); if (m) patch.meds = m;
-    const im = cleanList(b.immunizations, ['name', 'date']); if (im) patch.immunizations = im;
+    const c = cleanList(b.conditions, ['name', 'code', 'since', 'source']); if (c) patch.conditions = c;
+    const a = cleanList(b.allergies, ['name', 'reaction', 'severity', 'source']); if (a) patch.allergies = a;
+    const m = cleanList(b.meds, ['name', 'dose', 'freq', 'status', 'source']); if (m) patch.meds = m;
+    const im = cleanList(b.immunizations, ['name', 'date', 'source']); if (im) patch.immunizations = im;
   }
   ['phone', 'address', 'dob', 'sex', 'emergencyContact'].forEach(f => { if (b[f] != null) patch[f] = str(b[f], 160); });
   if (b.insurer != null && REF.INSURERS.includes(b.insurer)) patch.insurer = b.insurer;
@@ -1515,6 +1518,9 @@ app.get('/api/activity', auth, only('clinician', 'admin', 'pharmacist', 'owner')
   const list = db.all('audit').filter(mine).slice(me.role === 'owner' ? -150 : -60).reverse().map(e => ({ at: e.at, action: e.action, detail: e.detail, flag: e.flag || null, who: nameOf(e.uid) }));
   res.json({ activity: list, integrity: db.verifyAudit() });
 });
+
+/* ---------------- linking with other EHR systems (HL7 FHIR R4) ---------------- */
+const FHIR = require('./fhir')({ app, express, db, audit, str, BASE_URL, auth, only, patientFor, canTreat, activeUser, tell, SEC });
 
 /* ======================================================================
    static frontend + error handling

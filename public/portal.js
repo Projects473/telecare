@@ -260,6 +260,7 @@ async function verificationGate(cardEl, signOutBtn) {
 /* ======================= navigation (v5) ======================= */
 NAV.owner = [
   { g: 'Platform' }, { r: 'dashboard', l: 'Overview', i: 'grid' }, { r: 'applications', l: 'Applications', i: 'badge', b: 'pending' }, { r: 'providers', l: 'Doctors & pharmacies', i: 'users' }, { r: 'users', l: 'All users', i: 'user' },
+  { r: 'connections', l: 'Connected systems', i: 'link' },
   { g: 'Oversight' }, { r: 'emails', l: 'Email log', i: 'mail' }, { r: 'activity', l: 'Activity log', i: 'clock' }, { r: 'notifications', l: 'Notifications', i: 'bell', b: 'unreadNotifications' },
   { g: 'Account' }, { r: 'profile', l: 'Profile', i: 'user' }, { r: 'security', l: 'Security', i: 'shield' }];
 (function extendNav() {
@@ -845,3 +846,136 @@ async function openCallReport() {
 }
 /* the full check is also a page for signed-in users */
 [PV, CV, AV, RV, OV].forEach(V => { V['camera-check'] = async () => { const w = wrap(pageHead('Help', 'Camera and connection check', 'Run this on the device you use for video visits.')); const c = card(null); c.append(h('<div class="card-body"></div>')); c.querySelector('.card-body').append(cameraCheckBody(true)); w.append(c); return w; }; });
+
+/* ======================= LINKING WITH OTHER EHR SYSTEMS (HL7 FHIR R4) ======================= */
+IC.link = '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>';
+IC.download = '<path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/>';
+async function downloadFile(url, fallbackName) {
+  const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+  if (!r.ok) { let m = 'Could not download'; try { m = (await r.json()).error || m; } catch {} return toast(m, true); }
+  const name = ((r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/) || [])[1] || fallbackName;
+  const blob = await r.blob(), a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+const KIND_LABEL = { condition: 'Conditions', allergy: 'Allergies', med: 'Medicines', immunization: 'Immunizations', vital: 'Vital signs', lab: 'Results (arrive as "to review")' };
+
+/* doctor: bring records from another system into this chart */
+async function openFhirImport(p) {
+  let sources = [];
+  try { sources = (await api('/fhir/sources')).systems; } catch {}
+  const body = h(`<div>
+    <p class="muted" style="margin-bottom:12px">Bring in records from another hospital, clinic or EHR that uses the international FHIR standard. You will see everything first and choose what to add to ${esc(p.name)}'s chart.</p>
+    <div class="seg" role="tablist" style="margin-bottom:14px"><button type="button" class="on" data-m="file">From a FHIR file</button><button type="button" data-m="sys" ${sources.length ? '' : 'disabled title="The platform owner has not connected any systems for importing yet"'}>From a connected system</button></div>
+    <div data-p="file"><div class="field"><label for="fx_file">FHIR file (.json)</label><input id="fx_file" type="file" accept=".json,application/json,application/fhir+json"></div>
+      <div class="field"><label for="fx_src">Where it came from</label><input id="fx_src" type="text" placeholder="For example: Grenada General Hospital" maxlength="120"></div>
+      <p class="small faint">Most EHRs (Epic MyChart, athenahealth, Cerner, OpenMRS) can export a patient's record as a FHIR file. Patients can also download one from their own portal.</p></div>
+    <div data-p="sys" hidden><div class="field"><label for="fx_sys">System</label><select id="fx_sys">${sources.map(s => `<option value="${esc(s.id)}">${esc(s.name)}${s.organization ? ' (' + esc(s.organization) + ')' : ''}</option>`).join('')}</select></div>
+      <div class="field"><label for="fx_rid">Patient's ID in that system</label><input id="fx_rid" type="text" maxlength="120" placeholder="Their FHIR patient ID"></div></div>
+  </div>`);
+  let mode = 'file';
+  body.querySelectorAll('.seg button').forEach(b => b.onclick = () => { if (b.disabled) return; mode = b.dataset.m; body.querySelectorAll('.seg button').forEach(x => x.classList.toggle('on', x === b)); body.querySelectorAll('[data-p]').forEach(x => x.hidden = x.dataset.p !== mode); });
+  modal({ title: 'Import records', body, wide: true, actions: [{ label: 'Cancel' }, { label: 'Load records', kind: 'btn-primary', icon: 'upload', onClick: async el => {
+    let payload;
+    if (mode === 'file') {
+      const f = $('#fx_file', el).files[0]; if (!f) { toast('Choose a FHIR file', true); return false; }
+      if (f.size > 6 * 1024 * 1024) { toast('That file is over 6 MB. Ask for a smaller export (for example the last 5 years).', true); return false; }
+      let json; try { json = JSON.parse(await f.text()); } catch { toast('That file is not FHIR JSON', true); return false; }
+      payload = { bundle: json, sourceName: val(el, '#fx_src') || f.name.replace(/\.json$/i, '') };
+    } else payload = { systemId: $('#fx_sys', el).value, remoteId: val(el, '#fx_rid') };
+    let pv; try { pv = await api('/patients/' + p.id + '/fhir/preview', { body: payload }); } catch (e) { toast(e.message, true); return false; }
+    setTimeout(() => showFhirPreview(p, pv), 0);
+  } }] });
+}
+function showFhirPreview(p, pv) {
+  const body = h('<div></div>');
+  if (pv.mismatch && pv.person) body.append(h(`<div class="callout warn" style="margin-bottom:12px">${ic('alert', 18)}<div><b>Check this is the right person.</b> The records are for <b>${esc(pv.person.name || 'someone')}</b>${pv.person.dob ? ', born ' + esc(fmtDate(pv.person.dob)) : ''}. This chart is ${esc(p.name)}${p.dob ? ', born ' + esc(fmtDate(p.dob)) : ''}.</div></div>`));
+  const skipped = Object.entries(pv.skipped || {});
+  body.append(h(`<p class="muted" style="margin-bottom:10px">From <b>${esc(pv.source)}</b>. Items already in the chart are unticked.${skipped.length ? ' Left out: ' + skipped.map(([k, n]) => n + ' ' + k.toLowerCase()).join(', ') + '.' : ''}</p>`));
+  if (!pv.items.length) body.append(emptyState('Nothing to import', 'The records had nothing Telecare can add (active conditions, allergies, current medicines, immunizations, vital signs or results).'));
+  const groups = {};
+  pv.items.forEach(i => (groups[i.kind] = groups[i.kind] || []).push(i));
+  Object.keys(KIND_LABEL).filter(k => groups[k]).forEach(k => {
+    const sec = h(`<div class="sec" style="margin-bottom:12px"><h4>${esc(KIND_LABEL[k])}</h4><div class="list"></div></div>`);
+    groups[k].forEach(i => sec.querySelector('.list').append(h(`<label class="li" style="cursor:pointer;align-items:flex-start"><input type="checkbox" data-i="${esc(i.id)}" ${i.duplicate ? '' : 'checked'} style="margin-top:3px"><div class="main"><div class="t">${esc(i.label)}${i.duplicate ? ' <span class="pill neutral">Already in chart</span>' : ''}</div><div class="s">${esc(i.detail)}${i.when && i.kind !== 'immunization' ? ' · ' + esc(i.when) : ''}</div></div></label>`)));
+    body.append(sec);
+  });
+  modal({ title: 'Review before adding', body, wide: true, actions: [{ label: 'Cancel' }, ...(pv.items.length ? [{ label: 'Add to chart', kind: 'btn-primary', icon: 'check', onClick: async el => {
+    const items = [...el.querySelectorAll('input[data-i]:checked')].map(x => x.dataset.i);
+    if (!items.length) { toast('Tick at least one item', true); return false; }
+    try { const r = await api('/patients/' + p.id + '/fhir/import', { body: { previewId: pv.previewId, items } }); toast('Added ' + r.summary); render(); } catch (e) { toast(e.message, true); return false; }
+  } }] : [])] });
+}
+
+/* owner: systems allowed to read Telecare records, and systems doctors can import from */
+OV.connections = async () => {
+  const { systems, fhirBase, tokenUrl } = await api('/owner/systems');
+  const intro = card('How linking works', h(`<div class="card-body"><p class="muted">Telecare speaks <b>HL7 FHIR R4</b>, the standard used by Epic, Oracle Health (Cerner), athenahealth, OpenMRS and national health records.</p>
+    <ul class="small" style="margin:10px 0 0 18px;line-height:1.7"><li><b>Sending records out:</b> a connected system reads Telecare records with its client ID and secret. It only sees patients who switched on sharing with it in Privacy & security. It can never change anything, and every read is logged and shown to the patient.</li>
+    <li><b>Bringing records in:</b> add the other system's FHIR address and access token, and doctors can pull a patient's records into the chart. Doctors can also import a FHIR file.</li></ul>
+    <div class="kv" style="margin-top:12px"><span>FHIR address</span><b class="mono small">${esc(fhirBase)}</b></div><div class="kv"><span>Token address</span><b class="mono small">${esc(tokenUrl)}</b></div></div>`));
+  const list = card('Connected systems', null, btn('Connect a system', 'btn-primary btn-sm', () => systemDialog(), 'plus'));
+  if (!systems.length) list.append(h('<div class="card-body"></div>')), list.lastElementChild.append(emptyState('No systems connected yet', 'Connect a hospital, clinic, lab or national record system to share and import records.'));
+  else {
+    const tw = h(`<div class="table-wrap"><table class="t"><thead><tr><th>System</th><th>Status</th><th>Patients sharing</th><th>Importing</th><th>Last used</th><th></th></tr></thead><tbody></tbody></table></div>`);
+    systems.forEach(s => {
+      const r = h(`<tr><td><b>${esc(s.name)}</b><div class="small faint">${esc(s.organization || '')}</div><div class="small faint mono">${esc(s.clientId)}</div></td>
+        <td>${s.status === 'active' ? '<span class="pill good">Connected</span>' : '<span class="pill neutral">Disconnected</span>'}</td><td class="tnum">${s.sharingPatients}</td>
+        <td>${s.importUrl ? '<span class="pill info">On</span>' : '<span class="faint">Off</span>'}</td><td class="small">${s.lastUsedAt ? fmtDT(s.lastUsedAt) : '<span class="faint">Never</span>'}</td><td class="num"><div class="wrapflex" style="justify-content:flex-end"></div></td></tr>`);
+      const a = r.querySelector('.wrapflex');
+      a.append(btn('Edit', 'btn-ghost btn-sm', () => systemDialog(s)), btn('Access log', 'btn-ghost btn-sm', () => systemLog(s), 'clock'),
+        btn('New secret', 'btn-ghost btn-sm', async () => { if (!await confirmDialog('Issue a new secret for ' + s.name + '?', 'The old secret stops working at once. Give the new one to the system\'s administrator.', 'Issue new secret')) return; const x = await api('/owner/systems/' + s.id + '/secret', { method: 'POST' }); showSecret(s, x.clientSecret, fhirBase, tokenUrl); }),
+        s.status === 'active' ? btn('Disconnect', 'btn-ghost btn-sm', async () => { if (!await confirmDialog('Disconnect ' + s.name + '?', 'It can no longer read any Telecare record and doctors cannot import from it. Patients\' sharing choices are kept in case you reconnect.', 'Disconnect', 'btn-danger')) return; await api('/owner/systems/' + s.id, { method: 'PATCH', body: { status: 'revoked' } }); toast('Disconnected'); render(); })
+          : btn('Reconnect', 'btn-ghost btn-sm', async () => { await api('/owner/systems/' + s.id, { method: 'PATCH', body: { status: 'active' } }); toast('Reconnected'); render(); }));
+      tw.querySelector('tbody').append(r);
+    });
+    list.append(tw);
+  }
+  intro.style.marginTop = '16px';
+  return wrap(pageHead('Interoperability', 'Connected systems', 'Link Telecare with other EHR systems using HL7 FHIR R4. Patients decide who can read their records.'), list, intro);
+};
+function showSecret(s, secret, fhirBase, tokenUrl) {
+  const b = h(`<div><div class="callout warn" style="margin-bottom:12px">${ic('shield', 18)}<div>Copy the secret now. It is shown only once. Send it to ${esc(s.name)}'s administrator through a secure channel, never by plain email.</div></div>
+    <div class="kv"><span>Client ID</span><b class="mono">${esc(s.clientId)}</b></div><div class="kv"><span>Client secret</span><b class="mono" style="word-break:break-all">${esc(secret)}</b></div>
+    <div class="kv"><span>FHIR address</span><b class="mono small">${esc(fhirBase)}</b></div><div class="kv"><span>Token address</span><b class="mono small">${esc(tokenUrl)}</b></div>
+    <p class="small faint" style="margin-top:10px">They request a token with the OAuth 2.0 client credentials grant, then call the FHIR address with it. Details are at ${esc(fhirBase)}/metadata.</p></div>`);
+  modal({ title: 'Credentials for ' + s.name, body: b, actions: [{ label: 'Copy secret', icon: 'doc', onClick: async () => { try { await navigator.clipboard.writeText(secret); toast('Secret copied'); } catch { toast('Select the secret and copy it', true); } return false; } }, { label: 'Done', kind: 'btn-primary' }] });
+}
+function systemDialog(s) {
+  const b = h(`<form novalidate><div class="field"><label for="sy_n">System name</label><input id="sy_n" maxlength="100" placeholder="For example: Grenada General Hospital EHR" value="${esc(s ? s.name : '')}"></div>
+    <div class="frow"><div class="field"><label for="sy_o">Organisation</label><input id="sy_o" maxlength="120" placeholder="Ministry of Health" value="${esc(s ? s.organization : '')}"></div>
+    <div class="field"><label for="sy_c">Technical contact</label><input id="sy_c" maxlength="160" placeholder="Name and email" value="${esc(s ? s.contact : '')}"></div></div>
+    <div class="field"><label for="sy_p">Why it needs access (shown to patients)</label><input id="sy_p" maxlength="300" placeholder="For example: so hospital doctors can see your Telecare visits" value="${esc(s ? s.purpose : '')}"></div>
+    <h4 style="margin:16px 0 6px">Importing from this system (optional)</h4>
+    <div class="field"><label for="sy_u">Its FHIR address</label><input id="sy_u" type="url" maxlength="300" placeholder="https://ehr.example.gd/fhir/R4" value="${esc(s ? s.importUrl : '')}"></div>
+    <div class="field"><label for="sy_t">Access token it gave you${s && s.hasImportToken ? ' (saved; leave blank to keep it)' : ''}</label><input id="sy_t" type="password" autocomplete="off" maxlength="4000" placeholder="Bearer token for reading its records"></div></form>`);
+  modal({ title: s ? 'Edit ' + s.name : 'Connect a system', body: b, wide: true, actions: [{ label: 'Cancel' }, { label: s ? 'Save' : 'Connect', kind: 'btn-primary', onClick: async el => {
+    const data = { name: val(el, '#sy_n'), organization: val(el, '#sy_o'), contact: val(el, '#sy_c'), purpose: val(el, '#sy_p'), importUrl: val(el, '#sy_u'), importToken: $('#sy_t', el).value };
+    try {
+      if (s) { await api('/owner/systems/' + s.id, { method: 'PATCH', body: data }); toast('Saved'); render(); }
+      else { const x = await api('/owner/systems', { body: data }); setTimeout(() => showSecret(x.system, x.clientSecret, x.fhirBase, x.tokenUrl), 0); render(); }
+    } catch (e) { toast(e.message, true); return false; }
+  } }] });
+}
+async function systemLog(s) {
+  const { entries } = await api('/owner/systems/' + s.id + '/log');
+  const b = entries.length ? h(`<div class="table-wrap"><table class="t"><thead><tr><th>When</th><th>What</th><th>Record</th></tr></thead><tbody>${entries.map(e => `<tr><td class="small tnum">${fmtDT(e.at)}</td><td>${esc(e.action.replace(/ by .*$/, ''))}</td><td class="small">${esc(e.detail)}</td></tr>`).join('')}</tbody></table></div>`)
+    : emptyState('No activity yet', 'Reads by this system will appear here.');
+  modal({ title: 'Access log: ' + s.name, body: b, wide: true, actions: [{ label: 'Close', kind: 'btn-primary' }] });
+}
+
+/* patient: choose which systems can read your record, and download your record as a FHIR file */
+async function connectedSystemsCard() {
+  let systems = []; try { systems = (await api('/me/systems')).systems; } catch {}
+  const c = card('Sharing with other health systems', null, btn('Download FHIR file', 'btn-ghost btn-sm', () => downloadFile('/api/patients/' + S.user.id + '/fhir', 'my-health-record-fhir.json'), 'download'));
+  const b = h(`<div class="card-body"><p class="muted" style="margin-bottom:10px">Hospitals and clinics connected to Telecare can read your record only if you switch them on here. They can never change it, and every time they look it appears in the list below. The FHIR file is your full record in the format other doctors' systems can import.</p><div class="list"></div></div>`);
+  const l = b.querySelector('.list');
+  if (!systems.length) l.append(h('<p class="small faint">No other systems are connected to Telecare yet.</p>'));
+  systems.forEach(s => {
+    const r = h(`<label class="switch" style="padding:10px 0;border-top:1px solid var(--border)"><input type="checkbox" ${s.sharing ? 'checked' : ''} ${s.active ? '' : 'disabled'}><span class="sl"></span><span><b>${esc(s.name)}</b>${s.organization ? ' <span class="small faint">' + esc(s.organization) + '</span>' : ''}<br><span class="small muted">${esc(s.purpose || 'Can read your Telecare record')}${s.active ? '' : ' (disconnected)'}</span></span></label>`);
+    const cb = r.querySelector('input');
+    cb.onchange = async () => { try { await api('/me/systems/' + s.id, { body: { sharing: cb.checked } }); toast(cb.checked ? 'Sharing with ' + s.name + ' is on' : 'Stopped sharing with ' + s.name); } catch (e) { cb.checked = !cb.checked; toast(e.message, true); } };
+    l.append(r);
+  });
+  c.append(b);
+  return c;
+}

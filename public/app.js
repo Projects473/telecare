@@ -1157,6 +1157,7 @@ CV.chart = async param => {
     <div class="wrapflex" style="align-items:center">${(p.allergies || []).length ? p.allergies.map(a => `<span class="chip allergy">${ic('alert', 13)}${esc(a.name)}</span>`).join('') : '<span class="pill good">No known allergies</span>'}</div><div class="actions row"></div></div>`);
   if (C.readOnly) banner.querySelector('.actions').append(h(`<span class="pill info">Read-only file share</span>`), btn('Open patient file', 'btn-primary btn-sm', () => go('files/' + p.id), 'doc'));
   else banner.querySelector('.actions').append(btn('Patient file', 'btn-ghost btn-sm', () => go('files/' + p.id), 'doc'), btn('Message', 'btn-ghost btn-sm', () => composeMessage({ patientId: p.id, patientName: p.name }), 'msg'), btn('Schedule', 'btn-primary btn-sm', () => newApptDialog({ patientId: p.id }), 'cal'));
+  if (!C.readOnly && typeof openFhirImport === 'function') banner.querySelector('.actions').append(btn('Import records', 'btn-ghost btn-sm', () => openFhirImport(p), 'upload'), btn('Export FHIR', 'btn-ghost btn-sm', () => downloadFile('/api/patients/' + p.id + '/fhir', 'record-fhir.json'), 'download'));
   banner.querySelector('.avatar').replaceWith(avatarEl(p, 'lg'));
   const tabs = h(`<div class="tabs" style="margin-top:16px">${[['summary', 'Summary'], ['visits', 'Visits'], ['results', 'Results'], ['messages', 'Messages'], ['files', 'Documents'], ['careteam', 'Care team'], ['billing', 'Billing']].map(([k, l]) => `<button class="${k === tab ? 'on' : ''}" data-t="${k}">${l}</button>`).join('')}</div>`);
   tabs.querySelectorAll('button').forEach(b => b.onclick = () => go('chart/' + pid + '/' + b.dataset.t));
@@ -1206,19 +1207,20 @@ function chartSummary(p, C, save) {
     return c;
   };
   const conds = p.conditions || [], alls = p.allergies || [], meds = (p.meds || []), imms = p.immunizations || [];
-  g.append(listEditor('Problem list', conds, c => `${esc(c.name)} <span class="faint small">${esc(c.code || '')}${c.since ? ' · since ' + esc(c.since) : ''}</span>`,
+  const srcTag = x => x.source ? ` <span class="pill neutral srctag" title="Imported from ${esc(x.source)}">${ic('link', 11)}${esc(x.source)}</span>` : '';
+  g.append(listEditor('Problem list', conds, c => `${esc(c.name)} <span class="faint small">${esc(c.code || '')}${c.since ? ' · since ' + esc(c.since) : ''}</span>${srcTag(c)}`,
     `<select name="code" aria-label="Diagnosis">${S.meta.icd.map(x => `<option value="${x.code}">${esc(x.code)} ${esc(x.name)}</option>`).join('')}</select><input name="since" type="text" placeholder="Since (year)" aria-label="Since">`,
     f => { const code = f.code.value, x = S.meta.icd.find(i => i.code === code); if (conds.some(c => c.code === code)) throw new Error('Already on the problem list'); return save({ conditions: conds.concat({ code, name: x.name, since: f.since.value }) }); },
     i => save({ conditions: conds.filter((_, j) => j !== i) })));
-  g.append(listEditor('Medications', meds, m => `${esc(m.name)} ${esc(m.dose || '')} <span class="faint small">${esc(m.freq || '')}</span>`,
+  g.append(listEditor('Medications', meds, m => `${esc(m.name)} ${esc(m.dose || '')} <span class="faint small">${esc(m.freq || '')}</span>${srcTag(m)}`,
     `<input name="name" type="text" placeholder="Medication" aria-label="Medication" required><input name="dose" type="text" placeholder="Dose" aria-label="Dose"><input name="freq" type="text" placeholder="How often" aria-label="Frequency">`,
     f => { if (!f.name.value.trim()) throw new Error('Enter a medication'); return save({ meds: meds.concat({ name: f.name.value, dose: f.dose.value, freq: f.freq.value, status: 'active' }) }); },
     i => save({ meds: meds.filter((_, j) => j !== i) })));
-  g.append(listEditor('Allergies', alls, a => `<span style="color:var(--crit);font-weight:600">${esc(a.name)}</span> <span class="faint small">${esc([a.reaction, a.severity].filter(Boolean).join(' · '))}</span>`,
+  g.append(listEditor('Allergies', alls, a => `<span style="color:var(--crit);font-weight:600">${esc(a.name)}</span> <span class="faint small">${esc([a.reaction, a.severity].filter(Boolean).join(' · '))}</span>${srcTag(a)}`,
     `<input name="name" type="text" placeholder="Allergen" aria-label="Allergen"><input name="reaction" type="text" placeholder="Reaction" aria-label="Reaction"><select name="severity" aria-label="Severity"><option>Mild</option><option>Moderate</option><option>Severe</option></select>`,
     f => { if (!f.name.value.trim()) throw new Error('Enter an allergen'); return save({ allergies: alls.concat({ name: f.name.value, reaction: f.reaction.value, severity: f.severity.value }) }); },
     i => save({ allergies: alls.filter((_, j) => j !== i) })));
-  g.append(listEditor('Immunizations', imms, i => `${esc(i.name)} <span class="faint small">${i.date ? fmtDate(i.date) : ''}</span>`,
+  g.append(listEditor('Immunizations', imms, i => `${esc(i.name)} <span class="faint small">${i.date ? fmtDate(i.date) : ''}</span>${srcTag(i)}`,
     `<input name="name" type="text" placeholder="Vaccine" aria-label="Vaccine"><input name="date" type="date" aria-label="Date given" value="${isoDate(new Date())}">`,
     f => { if (!f.name.value.trim()) throw new Error('Enter a vaccine'); return save({ immunizations: imms.concat({ name: f.name.value, date: f.date.value }) }); },
     i => save({ immunizations: imms.filter((_, j) => j !== i) })));
@@ -1775,6 +1777,7 @@ async function securityPage() {
     }, 'doc'));
     log.append(h(`<div class="table-wrap"><table class="t"><thead><tr><th>When</th><th>Who</th><th>Where</th><th>What</th></tr></thead><tbody>${entries.map(e => `<tr><td class="small tnum">${fmtDT(e.at)}</td><td><b>${esc(e.who)}</b></td><td class="small">${esc(e.where)}</td><td>${esc(e.action)} ${e.flag === 'emergency' ? '<span class="pill crit">Emergency</span>' : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Nobody else has accessed your record yet.</td></tr>'}</tbody></table></div>`));
     log.style.gridColumn = '1 / -1';
+    if (typeof connectedSystemsCard === 'function') { const cs = await connectedSystemsCard(); cs.style.gridColumn = '1 / -1'; kids.push(cs); }
     kids.push(log);
   }
   const g = h('<div class="grid g2"></div>'); kids.forEach(k => g.append(k));

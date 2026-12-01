@@ -85,6 +85,47 @@ uploaded documents and photos) is stored in PostgreSQL instead.
 
 Keep the connection string secret: only in Render, never in GitHub or chat.
 
+## Linking with other EHR systems (HL7 FHIR R4)
+
+Telecare speaks **HL7 FHIR R4 (4.0.1)**, the standard used by Epic, Oracle Health (Cerner),
+athenahealth, OpenMRS and national health record systems. Linking works both ways.
+
+**Sending records out.** The owner opens **Connected systems** and connects a system. Telecare shows
+a client ID and secret once; give them to that system's administrator through a secure channel.
+The system gets a one-hour token with the OAuth 2.0 client credentials grant, then reads the FHIR API.
+
+| Address | What it is |
+|---|---|
+| `/fhir/R4/metadata` | CapabilityStatement (public) |
+| `/fhir/R4/auth/token` | Token endpoint (`client_secret_basic` or `client_secret_post`) |
+| `/fhir/R4/Patient`, `/Patient/[id]`, `/Patient/[id]/$everything` | Search by `identifier` (MRN), `name`, `family`, `given`, `birthdate`, `gender` |
+| `/fhir/R4/[Type]?patient=[id]` | Encounter, Condition, AllergyIntolerance, MedicationStatement, MedicationRequest, Immunization, Observation (`category=vital-signs` or `laboratory`), DiagnosticReport |
+| `/fhir/R4/Practitioner` | Doctors who treat a sharing patient |
+
+- **Consent first:** a system sees only patients who switched on sharing with it in **Privacy & security**, and patients can switch it off at any time.
+- **Read only:** the API can't change anything.
+- **Reviewed results only:** lab results leave Telecare only after the doctor has reviewed and released them.
+- **Logged:** every read is written to the audit log and appears in the patient's "Who has accessed your record".
+- **Coding:** conditions use ICD-10; vital signs and lab results use LOINC with UCUM units; vaccines use CVX where known.
+
+**Bringing records in.** A doctor on the care team opens a chart and clicks **Import records**. The records can come from either:
+
+- **A FHIR file:** a Bundle or a single resource in JSON, for example a MyChart or athenahealth export, or the patient's own download.
+- **A connected system:** the owner has saved that system's FHIR address and access token.
+
+The doctor previews everything and ticks what to add. How the import behaves:
+
+- **Duplicates:** items already in the chart start unticked.
+- **Skipped records:** resolved conditions and past medicines are left out.
+- **Units:** pounds and mg/dL are converted.
+- **Wrong patient:** a warning appears if the name or date of birth doesn't match the chart.
+- **Labels:** imported entries are labelled with their source.
+- **Results:** imported results arrive as "to review", so the doctor releases them to the patient like any other result.
+
+**Patients' own copy.** Patients can download their whole record as a FHIR file from **Privacy & security**, and take it to any provider.
+
+Before connecting a real system, sign a data-sharing agreement (and a BAA where HIPAA applies) with its owner.
+
 ## Verifying doctors and pharmacies
 
 1. A doctor registers with their Grenada Medical and Dental Council number and uploads a
@@ -104,6 +145,7 @@ telecare-platform/
 ├── server.js       API, access control, verification, notifications, files, WebSockets, video signalling
 ├── mailer.js       privacy-safe email (Brevo API or SMTP)
 ├── video.js        video providers: LiveKit access passes, Daily rooms and tokens
+├── fhir.js         HL7 FHIR R4: API for connected systems, patient consent, import into charts
 ├── security.js     passwords, two-step verification, rate limits, security headers
 ├── db.js           storage (PostgreSQL or file), encryption at rest, encrypted file store, audit hash chain
 ├── seed.js         fictional demo data
