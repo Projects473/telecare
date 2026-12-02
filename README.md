@@ -162,6 +162,26 @@ over the database stops saving and shuts down.
 5. The owner can **revoke** access at any time (the doctor or pharmacy and all their staff are
    signed out at once) and **restore** it later. Patients' records are never deleted.
 
+## Hospital network
+
+A hospital signs in on the normal sign-in screen (there is no separate hospital tab). Its accounts belong to one
+hospital organisation, and each role sees something different. The server enforces this, not just the menus:
+hospital administrators, nurses and IT staff can only reach `/api/hospital/*` and their own account settings.
+
+| Role | Sees and does | Never sees |
+|---|---|---|
+| Hospital administrator | Network overview; hospitals, health centres and medical stations; adds and links partner facilities; adds doctors, nurses, admissions staff and IT; changes roles and facilities; disables accounts; reset links; staff activity | Patient charts (activity shows actions, with patient details hidden) |
+| Doctor | The normal doctor workspace, plus nurses' notes in the chart | Other hospitals' patients |
+| Nurse | Today's schedule and check-in; patient list; nursing chart (allergies, problems, medicines, immunisations, family history, vitals, visits); records vitals; nursing notes ("Concern for doctor" alerts the doctor) | Doctor notes, documents, prescribing, billing |
+| Admissions & records | The normal front-desk tools: scheduling, registration, billing | Clinical records |
+| IT support | System status; staff account health; unlock, reset two-step, sign out, reset links; sign-in log; connected systems (read only) | Any patient information; cannot add staff or change roles |
+
+On the beta (`DEMO_DATA` not `false`), the demo network is added once at start-up: General Hospital (main),
+Princess Alice, Princess Royal and Mt. Gay Psychiatric hospitals, 6 district health centres, 29 medical stations
+and one partner (St. Augustine's Medical Services). Demo hospital accounts use `@ghn.telecare.gd` addresses, never
+receive email, and share one password that is given to the owner separately (only its hash is in the code).
+Production (`DEMO_DATA=false`) starts with no hospital.
+
 ## Project layout
 
 ```
@@ -169,6 +189,7 @@ telecare-platform/
 ├── server.js       API, access control, verification, notifications, files, WebSockets, video signalling
 ├── mailer.js       privacy-safe email (Brevo API or SMTP)
 ├── video.js        video providers: LiveKit access passes, Daily rooms and tokens
+├── hospital.js     hospital network: administrator, nurses, IT support, facilities and partners
 ├── fhir.js         HL7 FHIR R4: API for connected systems, patient consent, import into charts
 ├── filepdf.js      the health file as a PDF
 ├── Dockerfile      container image for AWS
@@ -182,6 +203,7 @@ telecare-platform/
 └── public/
     ├── index.html, styles.css
     ├── app.js      patient portal, clinician workspace, front desk, pharmacy, video
+    ├── hospital.js hospital administrator, nurse and IT support workspaces
     ├── portal.js   sign-in and registration, verification, owner console, profiles, documents, files, fees, staff
     └── manifest.webmanifest, sw.js, icons/   installable app
 ```

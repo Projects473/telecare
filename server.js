@@ -73,7 +73,7 @@ async function iceServers() {
 }
 
 /* BUILD changes whenever the app's files change; open pages compare it and reload themselves onto the new version */
-const BUILD = (() => { const h = require('crypto').createHash('sha1'); for (const f of ['app.js', 'portal.js', 'styles.css', 'index.html']) { try { h.update(require('fs').readFileSync(path.join(__dirname, 'public', f))); } catch {} } return h.digest('hex').slice(0, 10); })();
+const BUILD = (() => { const h = require('crypto').createHash('sha1'); for (const f of ['app.js', 'portal.js', 'hospital.js', 'styles.css', 'index.html']) { try { h.update(require('fs').readFileSync(path.join(__dirname, 'public', f))); } catch {} } return h.digest('hex').slice(0, 10); })();
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -95,6 +95,16 @@ app.use('/api', (req, res, next) => {   // CSRF: state-changing calls must come 
   next();
 });
 const apiLimit = SEC.limiter(600, 60e3);
+/* Hospital administrators, nurses and IT staff reach only the endpoints made for them (default deny). */
+const HOSP_OPEN = [/^\/(health|directory|register|login|login\/mfa|logout|session\/ping|password|password\/forgot|meta|summary|me|me\/email|me\/avatar)$/, /^\/token\//, /^\/mfa\//, /^\/notifications(\/read)?$/, /^\/users\/[^/]+\/avatar$/, /^\/hospital\//];
+app.use('/api', (req, res, next) => {
+  const c = req.cookies && req.cookies[COOKIE], s = c && db.get('sessions', SEC.hashToken(c)), u = s && db.get('users', s.uid);
+  if (u && require('./hospital').HOSP_ROLES.includes(u.role) && !HOSP_OPEN.some(rx => rx.test(req.path))) {
+    audit(u, 'Access denied', 'role-restricted endpoint ' + req.path, { flag: 'denied' });
+    return res.status(403).json({ error: 'You do not have access to this' });
+  }
+  next();
+});
 app.use('/api', (req, res, next) => { const w = apiLimit(req.ip); if (w) { res.setHeader('Retry-After', w); return res.status(429).json({ error: 'Too many requests. Please slow down.' }); } next(); });
 
 /* ---------------- helpers ---------------- */
@@ -109,7 +119,8 @@ const fmtWhen = t => new Date(t).toLocaleString('en-GB', { weekday: 'short', day
 /* organisations: a doctor's practice or a pharmacy business */
 const practiceOf = u => u && u.practiceId ? db.get('practices', u.practiceId) : null;
 const pharmacyOf = u => u && u.pharmacyId ? db.get('pharmacies', u.pharmacyId) : null;
-const orgOf = u => u ? (u.role === 'pharmacist' ? pharmacyOf(u) : (u.role === 'clinician' || u.role === 'admin') ? practiceOf(u) : null) : null;
+const PRACTICE_ROLES = ['clinician', 'admin', 'nurse', 'hospadmin', 'itstaff'];   // nurse, hospadmin and itstaff work for a hospital (see hospital.js)
+const orgOf = u => u ? (u.role === 'pharmacist' ? pharmacyOf(u) : PRACTICE_ROLES.includes(u.role) ? practiceOf(u) : null) : null;
 const isOrgOwner = u => { const o = orgOf(u); return !!(o && o.ownerId === u.id); };
 const practiceName = pid => { const p = db.get('practices', pid); return p ? p.name : ''; };
 /* a provider (doctor, front desk, pharmacist) can work only while they AND their organisation are active */
@@ -138,6 +149,7 @@ function publicUser(u) {
   const org = orgOf(u);
   if (org) { o.orgName = org.name; o.orgStatus = org.status; o.isOrgOwner = org.ownerId === u.id; }
   if (u.practiceId) o.practiceName = practiceName(u.practiceId);
+  if (u.facilityId) { const f = db.get('facilities', u.facilityId); if (f) o.facilityName = f.name; }
   return o;
 }
 const brief = u => u ? { id: u.id, name: u.name, role: u.role, mrn: u.mrn, dob: u.dob, sex: u.sex, insurer: u.insurer, specialty: u.specialty, credentials: u.credentials,
@@ -145,7 +157,7 @@ const brief = u => u ? { id: u.id, name: u.name, role: u.role, mrn: u.mrn, dob: 
 
 function audit(user, action, detail, meta = {}) {
   const m = { ...meta };
-  if (user && (user.role === 'clinician' || user.role === 'admin')) m.practiceId = m.practiceId || user.practiceId;
+  if (user && PRACTICE_ROLES.includes(user.role)) m.practiceId = m.practiceId || user.practiceId;
   if (user && user.role === 'pharmacist') m.pharmacy = m.pharmacy || user.pharmacy;
   return db.log(user ? user.id : null, action, detail, m);
 }
@@ -169,7 +181,7 @@ function canAccess(u, p) {   // READ access
   if (!u || !p || p.role !== 'patient' || !activeUser(u)) return false;
   if (u.role === 'patient') return u.id === p.id;
   if (u.role === 'clinician') return !!accessType(u, p);
-  if (u.role === 'admin') { const team = careTeam(p); return clinicianIdsOf(u.practiceId).some(id => team.has(id)); }
+  if (u.role === 'admin' || u.role === 'nurse') { const team = careTeam(p); return clinicianIdsOf(u.practiceId).some(id => team.has(id)); }
   return false;
 }
 const canTreat = (u, p) => u && u.role === 'clinician' && careTeam(p).has(u.id);   // WRITE access for doctors
@@ -274,7 +286,7 @@ function notify(uid, payload) {
 const ping = (...uids) => uids.flat().forEach(u => u && notify(u, { type: 'refresh' }));
 const redact = s => String(s || '').replace(/([?&](invite|reset)=)[A-Za-z0-9_-]+/g, '$1[removed]');
 async function sendEmail(u, mail, { force } = {}) {
-  if (!u || !u.email || u.sample || (!force && u.emailNotifications === false)) return;
+  if (!u || !u.email || u.sample || u.demoAccount || (!force && u.emailNotifications === false)) return;
   const url = mail.url || BASE_URL;
   const r = await mailer.send({ to: u.email, subject: mail.subject, title: mail.title || mail.subject, lines: mail.lines || [], button: { label: mail.buttonLabel || 'Open Telecare Grenada', url } });
   db.insert('outbox', { id: db.id('em'), at: Date.now(), uid: u.id, to: u.email, subject: mail.subject, status: r.status, error: r.error || null, preview: redact((mail.lines || []).join(' ') + (mail.url ? ' ' + mail.url : '')) });
@@ -781,7 +793,7 @@ app.post('/api/owner/providers/:id/decision', auth, OWNER, (req, res) => {
    Shows names, emails, roles and organisations only, never health information. */
 app.get('/api/owner/users', auth, OWNER, (req, res) => {
   const q = str(req.query.q, 80).toLowerCase();
-  const ROLE = { patient: 'Patient', clinician: 'Doctor', admin: 'Front desk', pharmacist: 'Pharmacy', owner: 'Owner' };
+  const ROLE = { patient: 'Patient', clinician: 'Doctor', admin: 'Front desk', pharmacist: 'Pharmacy', owner: 'Owner', nurse: 'Nurse', hospadmin: 'Hospital administrator', itstaff: 'IT support' };
   const list = db.filter('users', u => !u.sample && (!q || (u.name + ' ' + u.email).toLowerCase().includes(q)))
     .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 200)
     .map(u => ({ id: u.id, name: u.name, email: u.email, role: u.role, roleLabel: u.role === 'pharmacist' && isOrgOwner(u) ? 'Pharmacy manager' : u.role === 'pharmacist' ? 'Pharmacist' : ROLE[u.role],
@@ -826,6 +838,7 @@ app.get('/api/summary', auth, (req, res) => {
       newResults: db.filter('labs', l => l.patientId === me.id && l.status === 'released' && !l.viewedByPatient).length,
       balanceDue: +inv.reduce((s, i) => s + (i.patientPortion - i.patientPaid), 0).toFixed(2) });
   }
+  if (HOSP.roles.includes(me.role)) return res.json({ unreadNotifications: unreadNotes, ...HOSP.summary(me) });
   if (me.role === 'pharmacist') {
     const open = db.filter('prescriptions', r => r.status === 'sent'), orders = new Set(open.map(r => r.orderId));
     return res.json({ unreadNotifications: unreadNotes, openItems: open.length, openOrders: orders.size,
@@ -962,7 +975,7 @@ app.get('/api/patients/:id/chart', auth, CLIN, (req, res) => {
   const how = accessType(req.user, p);
   if (req.query.log !== '0') audit(req.user, 'Opened chart', p.name + (how && how !== 'primary' ? ' (' + how + ')' : ''), { patientId: p.id, flag: how === 'emergency' ? 'emergency' : null });
   res.json({
-    patient: publicUser(p), access: how, readOnly: !canTreat(req.user, p),
+    patient: publicUser(p), access: how, readOnly: !canTreat(req.user, p), nursingNotes: HOSP.notesFor(p),
     careTeam: [...careTeam(p)].map(id => brief(db.get('users', id))),
     grants: db.filter('referrals', g => g.patientId === p.id).sort((a, b) => b.createdAt - a.createdAt).map(grantView),
     appointments: db.filter('appointments', a => a.patientId === p.id && a.status !== 'cancelled').sort((a, b) => b.start - a.start).map(a => apptView(a, req.user)),
@@ -1599,6 +1612,9 @@ app.get('/api/activity', auth, only('clinician', 'admin', 'pharmacist', 'owner')
 });
 
 /* ---------------- linking with other EHR systems (HL7 FHIR R4) ---------------- */
+/* ---------------- hospital network: administrator, nurses, IT support (see hospital.js) ---------------- */
+const HOSP = require('./hospital')({ app, db, auth, only, audit, str, bcrypt, BCRYPT_COST, SEC, validEmail, makeLink, revokeSessions, inviteUser, publicUser, avatarUrl,
+  activeUser, ping, tell, mailer, VIDEO, BUILD, DAY, SAMPLE, careTeam, REQUIRE_MFA, IDLE_MS, sendEmail });
 const FHIR = require('./fhir')({ app, express, db, audit, str, BASE_URL, auth, only, patientFor, canTreat, activeUser, tell, SEC });
 
 /* ======================================================================
@@ -1678,6 +1694,8 @@ function leaveRoom(ws) {
 setInterval(() => { wss.clients.forEach(ws => { if (!ws.isAlive || !db.get('sessions', ws.sid)) return ws.terminate(); ws.isAlive = false; try { ws.ping(); } catch {} }); }, 30000);
 
 /* Bootstrap the real owner account on a live deployment: set OWNER_EMAIL and (optionally) OWNER_NAME. */
+/* demo hospital network accounts (beta only) share one password, given to the owner separately; only its hash is stored here */
+const DEMO_HOSPITAL_HASH = '$2a$12$q4cN6gJ0V5sJl34v0kG0RuAZvYMT9t1ap.x..UlTvuFZHdhylNvhC';
 async function bootstrapOwner() {
   const email = str(process.env.OWNER_EMAIL, 200).toLowerCase();
   if (!email || !validEmail(email)) return;
@@ -1704,7 +1722,7 @@ function backfillSamples() {
   });
   if (n) console.log('  Sample data added to ' + n + ' existing account' + (n === 1 ? '' : 's'));
 }
-db.ready.then(bootstrapOwner).then(backfillSamples).then(() => VIDEO.init()).then(() => server.listen(PORT, () => {
+db.ready.then(bootstrapOwner).then(() => HOSP.seed({ passHash: DEMO_HOSPITAL_HASH })).then(backfillSamples).then(() => VIDEO.init()).then(() => server.listen(PORT, () => {
   console.log(`\n  Telecare Grenada running:  ${BASE_URL}`);
   console.log('  Email: ' + (mailer.configured ? 'sending via ' + mailer.provider + ' (' + mailer.from + ')' : 'not configured (emails are recorded in the owner\'s Email log only)'));
   console.log('  Two-step verification required for: ' + REQUIRE_MFA + '\n');

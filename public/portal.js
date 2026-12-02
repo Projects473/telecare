@@ -382,7 +382,7 @@ function emailPrefCard() {
 }
 async function staffProfilePage() {
   const { user: u } = await api('/me'); S.user = Object.assign(S.user, u);
-  const roleLine = { clinician: (u.specialty || 'Doctor') + ' · ' + (u.orgName || ''), admin: (u.title || 'Front desk') + ' · ' + (u.orgName || ''), pharmacist: (u.title || 'Pharmacist') + ' · ' + (u.orgName || ''), owner: 'Platform owner' }[u.role];
+  const roleLine = { clinician: (u.specialty || 'Doctor') + ' · ' + (u.orgName || ''), admin: (u.title || 'Front desk') + ' · ' + (u.orgName || ''), pharmacist: (u.title || 'Pharmacist') + ' · ' + (u.orgName || ''), owner: 'Platform owner' }[u.role] || ((u.title || '') + (u.orgName ? ' · ' + u.orgName : ''));
   const f = h(`<form class="card card-pad"><h3 style="margin-bottom:4px">Your details</h3><p class="small muted" style="margin-bottom:12px">${esc(u.email)} · ${esc(roleLine)}</p>
     <div class="frow"><div class="field" style="margin:0"><label for="sp_name">Name</label><input id="sp_name" value="${esc(u.name)}"></div><div class="field" style="margin:0"><label for="sp_title">Job title</label><input id="sp_title" value="${esc(u.title || '')}" placeholder="${u.role === 'clinician' ? 'e.g. Family physician' : 'e.g. Receptionist'}"></div><div class="field" style="margin:0"><label for="sp_phone">Phone</label><input id="sp_phone" type="tel" value="${esc(u.phone || '')}"></div></div>
     ${u.role === 'clinician' ? `<div class="field"><label for="sp_bio">About you (shown to patients)</label><textarea id="sp_bio" rows="3" maxlength="600" placeholder="e.g. Family doctor in St. George's with a special interest in diabetes care.">${esc(u.bio || '')}</textarea></div>` : ''}

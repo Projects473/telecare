@@ -303,7 +303,7 @@ async function startApp() {
   const u = S.user;
   const root = $('#root'); root.innerHTML = '';
   root.append(h(`<header class="bar"><div class="bar-in">
-    <a class="brand" href="#/${defaultRoute()}"><span class="logo">${LOGO}</span><span class="t">Telecare Grenada<span class="sub">${{ clinician: 'Clinician workspace', admin: 'Front desk', patient: 'Patient portal', pharmacist: 'Pharmacy network', owner: 'Owner console' }[u.role]}</span></span></a>
+    <a class="brand" href="#/${defaultRoute()}"><span class="logo">${LOGO}</span><span class="t">Telecare Grenada<span class="sub">${{ clinician: 'Clinician workspace', admin: 'Front desk', patient: 'Patient portal', pharmacist: 'Pharmacy network', owner: 'Owner console', ...(window.ROLE_LABEL || {}) }[u.role]}</span></span></a>
     <span class="spacer"></span>
     <button class="icon-btn" id="refreshBtn" title="Refresh" aria-label="Refresh this page">${ic('refresh', 18)}</button>
     <button class="icon-btn bell" id="bellBtn" title="Notifications" aria-label="Notifications">${ic('bell', 18)}<i class="bdot" id="bellDot" hidden></i></button>
@@ -317,7 +317,7 @@ async function startApp() {
   $('#bellBtn').onclick = openNotifications;
   $('#meAvatar').replaceWith(Object.assign(avatarEl(u), { id: 'meAvatar' }));
   $('#logoutBtn').onclick = async () => { try { await api('/logout', { method: 'POST', quiet: true }); } catch {} cleanupCall(); stopIdle(); S.user = null; location.hash = ''; location.reload(); };
-  $('#sideFoot').innerHTML = u.role === 'clinician' ? `<b>${esc(u.name)}</b><br>${esc(u.specialty || 'Clinician')} · ${esc(u.practiceName || '')}`
+  $('#sideFoot').innerHTML = window.ROLE_FOOT && window.ROLE_FOOT[u.role] ? window.ROLE_FOOT[u.role](u) : u.role === 'clinician' ? `<b>${esc(u.name)}</b><br>${esc(u.specialty || 'Clinician')} · ${esc(u.practiceName || '')}`
     : u.role === 'admin' ? `<b>${esc(u.name)}</b><br>${esc(u.title || 'Front desk')} · ${esc(u.practiceName || '')}<br><span class="faint">Scheduling and billing only. Clinical records are restricted.</span>`
     : u.role === 'pharmacist' ? `<b>${esc(u.name)}, ${esc(u.credentials || 'RPh')}</b><br>${esc(u.pharmacy)}${u.isOrgOwner ? ' · Manager' : ''}<br><span class="faint">You see prescriptions and allergies only.</span>`
     : u.role === 'owner' ? `<b>${esc(u.name)}</b><br>Platform owner<br><span class="faint">You approve and revoke doctors and pharmacies. Patient records stay with their care team.</span>`
@@ -357,7 +357,7 @@ function drawTabbar() {
 function openMoreSheet(items) {
   closeModal();
   const u = S.user;
-  const body = h(`<div><div class="row" style="margin-bottom:12px"><span class="avatar lg" id="sheetAv"></span><div><b>${esc(u.name)}</b><div class="small muted">${esc(u.role === 'patient' ? u.email : u.role === 'admin' ? (u.title || 'Front desk') : u.role === 'pharmacist' ? u.pharmacy : (u.specialty || 'Clinician'))}</div></div></div><div class="list sheetlist"></div></div>`);
+  const body = h(`<div><div class="row" style="margin-bottom:12px"><span class="avatar lg" id="sheetAv"></span><div><b>${esc(u.name)}</b><div class="small muted">${esc(u.role === 'patient' ? u.email : u.role === 'admin' ? (u.title || 'Front desk') : u.role === 'pharmacist' ? u.pharmacy : u.role === 'clinician' ? (u.specialty || 'Clinician') : (u.title || ''))}</div></div></div><div class="list sheetlist"></div></div>`);
   body.querySelector('#sheetAv').replaceWith(avatarEl(u, 'lg'));
   const l = body.querySelector('.list');
   items.forEach(n => { const b = navBadge(n); l.append(h(`<a class="li" href="#/${n.r}"><span class="ico">${ic(n.i)}</span><div class="main"><div class="t">${esc(n.l)}</div></div>${b ? `<span class="badge">${b}</span>` : ''}${ic('chev', 16)}</a>`)); });
@@ -376,7 +376,7 @@ const LIVE = new Set(['notifications', 'applications', 'providers', 'files', 'te
 async function render() {
   if (!S.user) return;
   const { name, param } = route();
-  const views = { clinician: CV, admin: AV, patient: PV, pharmacist: RV, owner: OV }[S.user.role];
+  const views = { clinician: CV, admin: AV, patient: PV, pharmacist: RV, owner: OV, ...(window.ROLE_VIEWS || {}) }[S.user.role];
   const fn = views[name];
   if (!fn) { location.replace('#/' + defaultRoute()); return; }
   if (S.call) { if (name !== 'call') dockCall(); else if (param !== S.call.id) cleanupCall(); }   // a live call follows you around the app until End visit
@@ -1258,6 +1258,10 @@ function chartSummary(p, C, save) {
   const gl = glucoseChart(p.vitals, 160); if (gl) { vb.append(h('<h4 class="lbl" style="margin:14px 0 6px">Blood sugar (mmol/L)</h4>')); vb.append(gl); }
   vit.style.gridColumn = '1 / -1';
   g.append(vit);
+  if ((C.nursingNotes || []).length) {   // notes from hospital nurses
+    const nn = card('Nursing notes', h(`<div class="list">${C.nursingNotes.slice(0, 6).map(n => `<div class="li"><span class="ico"${n.kind === 'Concern for doctor' ? ' style="background:var(--crit-soft);color:var(--crit)"' : ''}>${ic(n.kind === 'Concern for doctor' ? 'alert' : 'doc')}</span><div class="main"><div class="t">${esc(n.kind)} <span class="faint small">· ${esc(n.byName)}${n.facility ? ', ' + esc(n.facility) : ''} · ${rel(n.at)}</span></div><div class="sub" style="white-space:pre-wrap">${esc(n.text)}</div></div></div>`).join('')}</div>`));
+    nn.style.gridColumn = '1 / -1'; g.append(nn);
+  }
   const rx = card('Prescriptions and pharmacy status', h(`<div class="list">${C.prescriptions.slice(0, 8).map(r => `<div class="li"><span class="ico">${ic('pill')}</span><div class="main"><div class="t">${esc(r.name)}</div><div class="sub">${esc(r.directions)} · ${esc(r.prescriberName)} · ${esc(r.source)}</div></div><div class="end">${rxStatusPill(r)}<span>${fmtDate(r.createdAt)}</span></div></div>`).join('') || '<div class="empty">None</div>'}</div>`));
   rx.style.gridColumn = '1 / -1';
   g.append(rx);
