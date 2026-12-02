@@ -140,6 +140,9 @@ async function familySwitcher() {
   let F; try { F = await api('/family', { bg: true }); } catch { return; }
   S.family = F;
   const people = F.manage;
+  /* a parent or guardian who only has an account to see a child's record goes straight to that child, once per visit */
+  if (S.user.guardianOnly && !S.actor && people.length) { let done = false; try { done = sessionStorage.getItem('tc_auto_act') === '1'; } catch {}
+    if (!done) { try { sessionStorage.setItem('tc_auto_act', '1'); sessionStorage.setItem('tc_act_as', people[0].ownerId); } catch {} location.hash = '#/home'; location.reload(); return; } }
   const bar = $('.bar-in'); if (!bar || $('#famSel')) return;
   if (people.length || S.actor) {
     const me = S.actor || S.user;
@@ -147,8 +150,9 @@ async function familySwitcher() {
     sel.onchange = () => { try { if (sel.value) sessionStorage.setItem('tc_act_as', sel.value); else sessionStorage.removeItem('tc_act_as'); } catch {} location.hash = '#/home'; location.reload(); };
     bar.insertBefore(sel, $('#refreshBtn'));
   }
+  document.documentElement.classList.toggle('viewonly', !!(S.actor && S.actor.level === 'view'));
   if (S.actor && !$('#actBanner')) {
-    const b = h(`<div id="actBanner" class="actbanner">${ic('family', 16)}<span>You are managing <b>${esc(S.user.name)}</b>'s account.</span></div>`);
+    const b = h(`<div id="actBanner" class="actbanner">${ic('family', 16)}<span>${S.actor.level === 'view' ? `You are viewing <b>${esc(S.user.name)}</b>'s account. <span class="pill info">View only</span>` : `You are managing <b>${esc(S.user.name)}</b>'s account.`}</span></div>`);
     b.append(btn('Back to my account', 'btn-ghost btn-sm', () => { try { sessionStorage.removeItem('tc_act_as'); } catch {} location.hash = '#/home'; location.reload(); }));
     $('.shell').before(b);
   }
@@ -157,10 +161,26 @@ PV.family = async () => {
   if (S.actor) return wrap(pageHead('Family', 'Family', 'Switch back to your own account to manage family access.'), card(null, emptyState('Managing ' + S.user.name, 'Use the menu at the top to switch back.')));
   const F = await api('/family');
   const mine = card('People you look after', h('<div class="list"></div>'), btn('Add a child', 'btn-primary btn-sm', addChildDialog, 'plus'));
-  F.manage.forEach(p => { const r = h(`<div class="li"><span class="ico">${ic('user')}</span><div class="main"><div class="t">${esc(p.ownerName)}</div><div class="sub">${esc(p.relation)}${p.ownerDob ? ' · born ' + fmtDate(p.ownerDob) : ''}</div></div><div class="wrapflex"></div></div>`);
-    r.lastElementChild.append(btn('Switch to ' + p.ownerName.split(' ')[0], 'btn-primary btn-sm', () => { try { sessionStorage.setItem('tc_act_as', p.ownerId); } catch {} location.hash = '#/home'; location.reload(); }));
-    if (!p.dependant) r.lastElementChild.append(btn('Stop', 'btn-ghost btn-sm', async () => { await api('/family/' + p.id + '/end', { method: 'POST' }); toast('Access ended'); render(); }));
-    mine.querySelector('.list').append(r); });
+  F.manage.forEach(p => { const first = p.ownerName.split(' ')[0];
+    const r = h(`<div class="li"><span class="ico">${ic('user')}</span><div class="main"><div class="t">${esc(p.ownerName)} ${p.level === 'view' ? '<span class="pill info">View only</span>' : ''}</div><div class="sub">${esc(p.relation)}${p.ownerDob ? ' · born ' + fmtDate(p.ownerDob) : ''}</div></div><div class="wrapflex"></div></div>`);
+    r.lastElementChild.append(btn((p.level === 'view' ? 'View ' : 'Switch to ') + first, 'btn-primary btn-sm', () => { try { sessionStorage.setItem('tc_act_as', p.ownerId); } catch {} location.hash = '#/home'; location.reload(); }));
+    if (!p.dependant || p.level === 'view') r.lastElementChild.append(btn('Stop', 'btn-ghost btn-sm', async () => { if (!await confirmDialog('Stop seeing ' + first + '\'s account?', 'A parent with full access can add you again.', 'Stop', 'btn-danger')) return; await api('/family/' + p.id + '/end', { method: 'POST' }); toast('Access ended'); try { sessionStorage.removeItem('tc_act_as'); } catch {} render(); }));
+    mine.querySelector('.list').append(r);
+    /* the child's other parents and guardians, for anyone with full access */
+    if (p.dependant && p.level === 'full') {
+      const g = h(`<div class="guardians"><div class="gh">Who else can see ${esc(first)}'s record</div></div>`);
+      (p.guardians || []).forEach(z => {
+        const row = h(`<div class="grow"><div class="main"><div class="t">${esc(z.name)} <span class="pill ${z.level === 'full' ? 'good' : 'info'}">${z.level === 'full' ? 'Full access' : 'View only'}</span>${z.pending ? ' <span class="pill warn">Not signed in yet</span>' : ''}</div><div class="sub">${esc(z.relation)}${z.contact ? ' · ' + esc(z.contact) : ''}</div></div><div class="wrapflex"></div></div>`);
+        const lv = h(`<select class="lvsel" aria-label="Access for ${esc(z.name)}"><option value="view" ${z.level === 'view' ? 'selected' : ''}>View only</option><option value="full" ${z.level === 'full' ? 'selected' : ''}>Full access</option></select>`);
+        lv.onchange = async () => { try { await api('/family/' + z.id + '/level', { body: { level: lv.value } }); toast('Access changed'); } catch (e) { toast(e.message); render(); } };
+        row.lastElementChild.append(lv);
+        if (z.pending) row.lastElementChild.append(btn('Resend link', 'btn-ghost btn-sm', async () => { try { const R = await api('/family/' + z.id + '/resend', { method: 'POST' }); inviteResult(z.name, R, first); } catch (e) { toast(e.message); } }));
+        row.lastElementChild.append(btn('Remove', 'btn-danger-ghost btn-sm', async () => { if (!await confirmDialog('Remove ' + z.name + '?', 'They will no longer see ' + first + '\'s record or bookings.', 'Remove', 'btn-danger')) return; try { await api('/family/' + z.id + '/end', { method: 'POST' }); toast('Removed'); render(); } catch (e) { toast(e.message); } }));
+        g.append(row); });
+      if (!(p.guardians || []).length) g.append(h(`<div class="small muted">Only you so far.</div>`));
+      g.append(btn('Add another parent or guardian', 'btn-ghost btn-sm', () => guardianDialog(p), 'plus'));
+      mine.querySelector('.list').append(g);
+    } });
   if (!F.manage.length) mine.querySelector('.list').append(emptyState('No one yet', 'Add your children so you can book visits, see their records and get their vaccination reminders.'));
   const them = card('People who can help manage your care', h('<div class="list"></div>'), btn('Give access', 'btn-ghost btn-sm', grantDialog, 'plus'));
   F.managedBy.forEach(p => { const r = h(`<div class="li"><span class="ico">${ic('family')}</span><div class="main"><div class="t">${esc(p.proxyName)}</div><div class="sub">${esc(p.relation)} · since ${fmtDate(p.createdAt)}</div></div></div>`);
@@ -174,6 +194,28 @@ function addChildDialog() {
     <div class="frow"><div class="field" style="margin:0"><label for="fc_dob">Date of birth</label><input type="date" id="fc_dob"></div><div class="field" style="margin:0"><label for="fc_sex">Sex</label><select id="fc_sex"><option></option><option>Female</option><option>Male</option></select></div></div>
     <p class="small muted" style="margin-top:10px">Your child gets their own health record. You book their visits and see their results by switching to them at the top of the screen.</p><div class="formerr"></div></div>`);
   modal({ title: 'Add a child', body, actions: [{ label: 'Cancel' }, { label: 'Add', kind: 'btn-primary', onClick: async b => { try { await api('/family/dependants', { body: { name: val(b, '#fc_name'), dob: val(b, '#fc_dob'), sex: val(b, '#fc_sex') } }); toast('Added. Switch to them from the top of the screen.'); setTimeout(() => location.reload(), 900); } catch (e) { errBox(b, e.message); return false; } } }] });
+}
+function guardianDialog(p) {
+  const first = p.ownerName.split(' ')[0];
+  const body = h(`<div><div class="field" style="margin-top:0"><label for="gd_n">Their full name</label><input type="text" id="gd_n" maxlength="120"></div>
+    <div class="frow"><div class="field" style="margin:0"><label for="gd_r">Relationship to ${esc(first)}</label><input type="text" id="gd_r" maxlength="40" placeholder="e.g. Father, mother, grandmother"></div>
+    <div class="field" style="margin:0"><label for="gd_l">Access</label><select id="gd_l"><option value="view">View only</option><option value="full">Full access</option></select></div></div>
+    <div class="frow"><div class="field" style="margin:0"><label for="gd_e">Email <span class="muted">(optional)</span></label><input type="email" id="gd_e" maxlength="200"></div>
+    <div class="field" style="margin:0"><label for="gd_p">Mobile <span class="muted">(if no email)</span></label><input type="tel" id="gd_p" maxlength="40" placeholder="473 ..."></div></div>
+    <p class="small muted" style="margin-top:10px"><b>View only:</b> they can see ${esc(first)}'s health file, results, vaccinations and bookings, but cannot book, cancel or message the doctor. <b>Full access:</b> they can do everything you can.<br>They do not need a Telecare account. We make one for them and give you a link to send them.</p><div class="formerr"></div></div>`);
+  modal({ title: 'Add a parent or guardian for ' + first, body, actions: [{ label: 'Cancel' }, { label: 'Add', kind: 'btn-primary', onClick: async b => {
+    try { const R = await api('/family/' + p.ownerId + '/guardians', { body: { name: val(b, '#gd_n'), relation: val(b, '#gd_r'), level: val(b, '#gd_l'), email: val(b, '#gd_e'), phone: val(b, '#gd_p') } });
+      if (R.created) setTimeout(() => inviteResult(R.guardian.name, R, first), 50); else toast(R.guardian.name + ' can now see ' + first + '\'s record');
+      render(); } catch (e) { errBox(b, e.message); return false; } } }] });
+}
+/* shows the sign-in ID and the one-time link so the parent can send it by WhatsApp or text */
+function inviteResult(name, R, first) {
+  const msg = 'Hi ' + name.split(' ')[0] + ', I added you on Telecare Grenada so you can see ' + (first ? first + '\'s' : 'our child\'s') + ' health record and bookings.' + (R.signInId ? ' Your sign-in ID is ' + R.signInId + '.' : '') + ' Set your password here (works once, 7 days): ' + R.inviteLink;
+  const body = h(`<div><p>${R.emailed ? 'We emailed ' + esc(name) + ' a link to set a password.' : 'Send ' + esc(name) + ' this message by WhatsApp or text. The link works once and expires in 7 days.'}</p>
+    ${R.signInId ? `<div class="field"><label>Sign-in ID</label><input type="text" readonly value="${esc(R.signInId)}"></div>` : ''}
+    <div class="field"><label>Message to send</label><textarea readonly rows="5">${esc(msg)}</textarea></div></div>`);
+  modal({ title: 'Invitation for ' + name, body, actions: [{ label: 'Done' }, { label: 'Copy message', kind: 'btn-primary', onClick: async b => { const t = b.querySelector('textarea');
+    try { await navigator.clipboard.writeText(msg); toast('Copied'); } catch { t.focus(); t.select(); toast('Selected. Copy it with your keyboard.'); } return false; } }] });
 }
 function grantDialog() {
   const body = h(`<div><div class="field" style="margin-top:0"><label for="fg_e">Their Telecare email</label><input type="email" id="fg_e"></div><div class="field"><label for="fg_r">Relationship</label><input type="text" id="fg_r" placeholder="e.g. Daughter, son, spouse, carer" maxlength="40"></div>

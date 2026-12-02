@@ -264,11 +264,18 @@ module.exports = function features(x) {
   /* ======================================================================
      FAMILY ACCOUNTS
      ====================================================================== */
-  const familyView = r => { const o = db.get('users', r.ownerId) || {}, pr = db.get('users', r.proxyId) || {};
-    return { id: r.id, ownerId: r.ownerId, ownerName: o.name, ownerDob: o.dob, proxyId: r.proxyId, proxyName: pr.name, relation: r.relation, dependant: !!o.dependantOf, createdAt: r.createdAt }; };
+  const levelOf = r => r.level === 'view' ? 'view' : 'full';
+  const familyView = (r, me) => { const o = db.get('users', r.ownerId) || {}, pr = db.get('users', r.proxyId) || {};
+    const v = { id: r.id, ownerId: r.ownerId, ownerName: o.name, ownerDob: o.dob, proxyId: r.proxyId, proxyName: pr.name, relation: r.relation, level: levelOf(r), dependant: !!o.dependantOf, createdAt: r.createdAt,
+      pending: !pr.passwordChangedAt && !pr.sample, signInId: pr.noEmail ? pr.email : '' };
+    /* the other parents or guardians of a child, for anyone with full access to that child */
+    if (me && o.dependantOf && r.proxyId === me.id && levelOf(r) === 'full')
+      v.guardians = db.filter('proxies', z => z.ownerId === o.id && z.active && z.proxyId !== me.id).map(z => { const g = db.get('users', z.proxyId) || {};
+        return { id: z.id, name: g.name, relation: z.relation, level: levelOf(z), pending: !g.passwordChangedAt, contact: g.noEmail ? (g.phone || '') : g.email, signInId: g.noEmail ? g.email : '' }; });
+    return v; };
   app.get('/api/family', auth, only('patient'), (req, res) => {
     const me = req.actor || req.user;
-    res.json({ manage: db.filter('proxies', r => r.proxyId === me.id && r.active).map(familyView), managedBy: db.filter('proxies', r => r.ownerId === me.id && r.active).map(familyView), actingAs: req.actor ? req.user.id : null });
+    res.json({ manage: db.filter('proxies', r => r.proxyId === me.id && r.active).map(r => familyView(r, me)), managedBy: db.filter('proxies', r => r.ownerId === me.id && r.active).map(r => familyView(r, me)), actingAs: req.actor ? req.user.id : null });
   });
   app.post('/api/family/dependants', auth, only('patient'), async (req, res) => {
     if (req.actor) return res.status(403).json({ error: 'Switch back to your own account first' });
@@ -289,21 +296,72 @@ module.exports = function features(x) {
     const me = req.user, b = req.body || {}, other = db.userByEmail(str(b.email, 200));
     if (!other || other.role !== 'patient' || other.id === me.id || other.dependantOf) return res.status(404).json({ error: 'There is no Telecare patient account with that email. Ask them to sign up first.' });
     if (db.find('proxies', r => r.ownerId === me.id && r.proxyId === other.id && r.active)) return res.status(409).json({ error: 'They already have access' });
-    const r = db.insert('proxies', { id: db.id('px'), ownerId: me.id, proxyId: other.id, relation: str(b.relation, 40) || 'Family member', active: true, createdAt: Date.now() });
+    const r = db.insert('proxies', { id: db.id('px'), ownerId: me.id, proxyId: other.id, relation: str(b.relation, 40) || 'Family member', level: b.level === 'view' ? 'view' : 'full', active: true, createdAt: Date.now() });
     audit(me, 'Gave a family member access', other.name, { patientId: me.id, flag: 'security' });
     tell(other.id, { title: me.name + ' gave you access to their Telecare account', body: 'Switch to them from the menu at the top.', link: 'family', mail: { subject: 'You can now help manage a family member\'s care', lines: [me.name + ' gave you access to their Telecare Grenada account.', 'Sign in and switch to them from the top of the screen.'] } });
     res.json({ grant: familyView(r) });
   });
   app.post('/api/family/:id/end', auth, only('patient'), (req, res) => {
     const me = req.actor || req.user, r = db.get('proxies', req.params.id);
-    if (!r || !r.active || (r.ownerId !== me.id && r.proxyId !== me.id)) return res.status(404).json({ error: 'Not found' });
+    if (!r || !r.active || (r.ownerId !== me.id && r.proxyId !== me.id && !fullAccess(me, r.ownerId))) return res.status(404).json({ error: 'Not found' });
     const owner = db.get('users', r.ownerId);
+    if (owner && owner.dependantOf && levelOf(r) === 'full' && !db.find('proxies', z => z.ownerId === owner.id && z.active && z.id !== r.id && levelOf(z) === 'full')) return res.status(400).json({ error: 'A child needs at least one parent or guardian with full access' });
     if (owner && owner.dependantOf && r.proxyId === me.id && db.filter('proxies', z => z.ownerId === owner.id && z.active).length === 1) return res.status(400).json({ error: 'A child needs at least one parent or guardian on their account' });
     r.active = false; r.endedAt = Date.now(); db.save();
     audit(me, 'Ended family access', nameOf(r.ownerId) + ' / ' + nameOf(r.proxyId), { patientId: r.ownerId, flag: 'security' });
     res.json({ ok: true });
   });
   const canActAs = (actor, targetId) => !!db.find('proxies', r => r.proxyId === actor.id && r.ownerId === targetId && r.active);
+  const accessLevel = (actor, targetId) => { const r = db.find('proxies', z => z.proxyId === actor.id && z.ownerId === targetId && z.active); return r ? levelOf(r) : null; };
+  const fullAccess = (actor, targetId) => accessLevel(actor, targetId) === 'full';
+
+  /* another parent or guardian for a child. They do not need an account: one is created for them, and they get a
+     one-time link to set a password (by email, or a sign-in ID and link to send by WhatsApp or SMS). "View only" lets
+     them see the child's file, results and bookings; "Full" also lets them book, message the doctor and manage. */
+  app.post('/api/family/:childId/guardians', auth, only('patient'), async (req, res) => {
+    if (req.actor) return res.status(403).json({ error: 'Switch back to your own account first' });
+    const me = req.user, child = db.get('users', req.params.childId), b = req.body || {};
+    if (!child || !child.dependantOf || !fullAccess(me, child.id)) return res.status(404).json({ error: 'Child not found' });
+    const name = str(b.name, 120), email = str(b.email, 200).toLowerCase(), phone = str(b.phone, 40), level = b.level === 'full' ? 'full' : 'view';
+    if (!name) return res.status(400).json({ error: 'Enter their name' });
+    if (email && !validEmail(email)) return res.status(400).json({ error: 'Check the email address' });
+    if (!email && !e164(phone)) return res.status(400).json({ error: 'Enter their email or mobile number' });
+    let g = email ? db.userByEmail(email) : null, created = false, link = null;
+    if (g && g.role !== 'patient') return res.status(409).json({ error: 'That email belongs to a staff account. Use a personal email.' });
+    if (g && (g.id === me.id || g.dependantOf)) return res.status(400).json({ error: 'Choose someone else' });
+    if (g && db.find('proxies', z => z.ownerId === child.id && z.proxyId === g.id && z.active)) return res.status(409).json({ error: 'They already have access to ' + child.name.split(' ')[0] });
+    if (!g) {
+      const mrn = x.nextMrn(), noEmail = !email;
+      g = db.insert('users', { id: db.id('u'), role: 'patient', name, email: email || 'guardian-' + mrn.toLowerCase().replace('-', '') + '@patients.telecare.gd', noEmail, phone, guardianOnly: true, sampleSeeded: true,
+        passHash: await bcrypt.hash(SEC.newToken(), BCRYPT_COST), status: 'active', emailNotifications: !noEmail, createdAt: Date.now(), registeredBy: me.id, mrn, conditions: [], allergies: [], meds: [], immunizations: [], vitals: [],
+        channels: noEmail ? { email: true, sms: false, whatsapp: true } : undefined });
+      created = true;
+      link = await x.inviteUser(g, me, 'to see ' + child.name.split(' ')[0] + '\'s health record');
+    }
+    const r = db.insert('proxies', { id: db.id('px'), ownerId: child.id, proxyId: g.id, relation: str(b.relation, 40) || 'Parent or guardian', level, active: true, createdAt: Date.now(), addedBy: me.id });
+    audit(me, 'Added a parent or guardian', g.name + ' for ' + child.name + ' (' + (level === 'view' ? 'view only' : 'full access') + ')', { patientId: child.id, flag: 'security' });
+    if (!created) tell(g.id, { title: me.name + ' gave you access to ' + child.name + '\'s health record', body: level === 'view' ? 'View only: their file and bookings.' : 'Full access.', link: 'family',
+      mail: { subject: 'You can now see a child\'s health record', lines: [me.name + ' gave you access to ' + child.name.split(' ')[0] + '\'s Telecare Grenada record.', 'Sign in and switch to them from the top of the screen.'] } });
+    else if (g.noEmail) await sendText(g, me.name + ' gave you access to ' + child.name.split(' ')[0] + '\'s health record. Sign-in ID: ' + g.email + '. Set your password with the link ' + me.name.split(' ')[0] + ' sends you.', 'Guardian invitation');
+    res.json({ guardian: { id: r.id, name: g.name, level, pending: !g.passwordChangedAt }, created, inviteLink: link, signInId: g.noEmail ? g.email : '', emailed: created && !g.noEmail && mailer.configured });
+  });
+  app.post('/api/family/:id/level', auth, only('patient'), (req, res) => {
+    if (req.actor) return res.status(403).json({ error: 'Switch back to your own account first' });
+    const r = db.get('proxies', req.params.id), me = req.user;
+    if (!r || !r.active || r.proxyId === me.id || !(r.ownerId === me.id || fullAccess(me, r.ownerId))) return res.status(404).json({ error: 'Not found' });
+    const level = req.body && req.body.level === 'full' ? 'full' : 'view';
+    r.level = level; db.save();
+    audit(me, 'Changed family access', nameOf(r.proxyId) + ' for ' + nameOf(r.ownerId) + ': ' + (level === 'view' ? 'view only' : 'full access'), { patientId: r.ownerId, flag: 'security' });
+    res.json({ ok: true });
+  });
+  app.post('/api/family/:id/resend', auth, only('patient'), async (req, res) => {
+    if (req.actor) return res.status(403).json({ error: 'Switch back to your own account first' });
+    const r = db.get('proxies', req.params.id), me = req.user, g = r && db.get('users', r.proxyId);
+    if (!r || !r.active || !g || !(r.ownerId === me.id || fullAccess(me, r.ownerId))) return res.status(404).json({ error: 'Not found' });
+    if (g.passwordChangedAt) return res.status(400).json({ error: 'They have already set up their account' });
+    const link = await x.inviteUser(g, me, 'to see ' + nameOf(r.ownerId).split(' ')[0] + '\'s health record');
+    res.json({ inviteLink: link, signInId: g.noEmail ? g.email : '', emailed: !g.noEmail && mailer.configured });
+  });
 
   /* ======================================================================
      MEDICINE REMINDERS
@@ -643,7 +701,7 @@ module.exports = function features(x) {
     res.json({ user: publicUser(u), inviteLink: link, emailed: mailer.configured });
   });
 
-  return { sendText, tick, rxAlerts: alertsFor, vitalsAlert, onVisitSigned, onDispensed, canActAs, parishOf, vaccineStatus, reportCase, NOTIFIABLE, VACCINES, PARISHES, ageYears, messaging: () => ({ sms: smsOn, whatsapp: waOn }) };
+  return { sendText, tick, rxAlerts: alertsFor, vitalsAlert, onVisitSigned, onDispensed, canActAs, accessLevel, fullAccess, parishOf, vaccineStatus, reportCase, NOTIFIABLE, VACCINES, PARISHES, ageYears, messaging: () => ({ sms: smsOn, whatsapp: waOn }) };
 };
 module.exports.PARISHES = PARISHES;
 module.exports.VACCINES = VACCINES;

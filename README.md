@@ -217,6 +217,14 @@ real patients). Demo hospital accounts use `@ghn.telecare.gd` addresses, never r
 password given to the owner separately (only its hash is in the code). Production (`DEMO_DATA=false`) starts with
 no hospital.
 
+## v5.34: more than one parent or guardian
+
+- From **Family**, a parent with full access can add another parent or guardian to a child, even if that person has no Telecare account.
+- Choose **View only** (see the child's health file, results, vaccinations and bookings) or **Full access** (also book, cancel and message the doctor). Change it or remove them at any time.
+- With no account, one is made for them. With an email they get a set-password link; with only a mobile number they get a sign-in ID (`guardian-...@patients.telecare.gd`) and the parent gets a ready-made WhatsApp or text message with the one-time link (7 days). **Resend link** makes a new one.
+- A view-only guardian goes straight to the child when they sign in, sees a "View only" banner, and any change is refused by the server. Video visits need full access.
+- A child always keeps at least one parent or guardian with full access. Every change is in the audit log.
+
 ## v5.33: better for everyone
 
 | Who | What |

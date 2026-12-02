@@ -301,7 +301,10 @@ function auth(req, res, next) {
     if (!target || target.role !== 'patient' || !FEAT.canActAs(r.u, target.id)) return res.status(403).json({ error: 'You do not have access to that family member any more', code: 'act_as_denied' });
     const p = req.originalUrl.split('?')[0];
     if (/^\/api\/(password|mfa\/|me\/email|logout|family\/(dependants|grant))/.test(p)) return res.status(403).json({ error: 'Switch back to your own account to do this' });
-    req.actor = r.u; req.user = target;
+    req.actor = r.u; req.user = target; req.actorLevel = FEAT.accessLevel(r.u, target.id);
+    /* view-only parents and guardians can look (files, results, bookings) but not change anything */
+    if (req.actorLevel === 'view' && req.method !== 'GET' && !/^\/api\/(notifications|session\/ping|client-error)/.test(p))
+      return res.status(403).json({ error: 'You have view-only access to ' + target.name.split(' ')[0] + '\'s account: you can see their files and bookings. Ask a parent with full access to make changes.', code: 'view_only' });
     return ALS.run({ actor: r.u }, () => next());
   }
   const gate = gateFor(r.u);
@@ -372,7 +375,7 @@ function readToken(t) {
 async function inviteUser(u, inviter, orgLabel) {
   const link = makeLink(u.id, 'invite', 7 * DAY);
   await sendEmail(u, { subject: 'You have been invited to Telecare Grenada', title: 'Welcome to Telecare Grenada',
-    lines: [(inviter ? inviter.name : 'Telecare Grenada') + ' created an account for you' + (orgLabel ? ' at ' + orgLabel : '') + '.', 'Use the button below to set your password. The link works once and expires in 7 days.'],
+    lines: [(inviter ? inviter.name : 'Telecare Grenada') + ' created an account for you' + (orgLabel ? (/^(to|for) /.test(orgLabel) ? ' ' : ' at ') + orgLabel : '') + '.', 'Use the button below to set your password. The link works once and expires in 7 days.'],
     url: link, buttonLabel: 'Set my password' }, { force: true });
   return link;
 }
@@ -509,7 +512,7 @@ app.post('/api/logout', (req, res) => {
 });
 app.get('/api/me', auth, (req, res) => {
   const u = req.user, org = orgOf(u);
-  res.json({ user: publicUser(u), actor: req.actor ? { id: req.actor.id, name: req.actor.name } : null, gate: req.actor ? null : gateFor(u), session: { idleMs: IDLE_MS, startedAt: req.session.createdAt, expiresAt: req.session.createdAt + ABSOLUTE_MS },
+  res.json({ user: publicUser(u), actor: req.actor ? { id: req.actor.id, name: req.actor.name, level: req.actorLevel } : null, gate: req.actor ? null : gateFor(u), session: { idleMs: IDLE_MS, startedAt: req.session.createdAt, expiresAt: req.session.createdAt + ABSOLUTE_MS },
     org: org ? { id: org.id, name: org.name, status: org.status, reviewNote: org.reviewNote || '', type: u.role === 'pharmacist' ? 'pharmacy' : 'practice' } : null });
 });
 app.post('/api/session/ping', auth, (req, res) => res.json({ ok: true, idleMs: IDLE_MS }));
@@ -1733,7 +1736,7 @@ wss.on('connection', (ws, req) => {
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (m.type === 'join') {
       const a = db.get('appointments', m.appointmentId);
-      if (!a || !((user.role === 'patient' && (a.patientId === user.id || FEAT.canActAs(user, a.patientId))) || (user.role === 'clinician' && a.clinicianId === user.id))) {
+      if (!a || !((user.role === 'patient' && (a.patientId === user.id || FEAT.fullAccess(user, a.patientId))) || (user.role === 'clinician' && a.clinicianId === user.id))) {
         ws.send(JSON.stringify({ type: 'join_denied', reason: !a ? 'This appointment was not found.' : 'Only this appointment\'s patient and doctor can join its video call. You are signed in as ' + user.name + '.' }));
         return;
       }

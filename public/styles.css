@@ -779,4 +779,16 @@ html.simple .btn{font-size:16px;padding:12px 18px}
 /* offline */
 .offbanner{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(76px + env(safe-area-inset-bottom,0px));z-index:900;background:var(--fg);color:var(--bg);padding:9px 14px;border-radius:30px;font-size:13px;display:flex;gap:8px;align-items:center;max-width:calc(100% - 32px);box-shadow:var(--shadow)}
 .chartwrap{min-width:0;overflow:hidden}
-@media (max-width:640px){.bar-in:has(.famsel) .brand .t{display:none}.famsel{max-width:150px}}
+@media (max-width:640px){.bar-in:has(.famsel) .brand .t{display:none}.famsel{max-width:118px;min-width:0;flex:0 1 auto;margin-right:2px}.bar-in:has(.famsel) #refreshBtn{display:none}}
+
+/* v5.34 guardians */
+.guardians{margin:2px 0 10px 46px;padding:10px 12px;border-left:2px solid var(--border);display:flex;flex-direction:column;gap:8px}
+.guardians .gh{font-size:12px;font-weight:600;color:var(--fg-muted);text-transform:uppercase;letter-spacing:.04em}
+.guardians .grow{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.guardians .grow .main{flex:1;min-width:180px}.guardians .grow .t{font-weight:500}.guardians .grow .sub{font-size:13px;color:var(--fg-muted)}
+.guardians > .btn{align-self:flex-start}
+.lvsel{width:auto;padding:5px 8px;font-size:13px}
+@media (max-width:560px){.guardians{margin-left:0}}
+/* view-only family access: hide the actions they cannot take */
+html.viewonly #main .btn-primary,html.viewonly #main .quick{display:none!important}
+.guardians > .btn{max-width:100%;white-space:normal}
