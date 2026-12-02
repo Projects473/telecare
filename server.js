@@ -143,9 +143,11 @@ const DEFAULT_FEES = () => ({ visits: [
   defaultCode: '99213', extras: [{ id: 'x1', label: 'Medical certificate or sick note', amount: 40 }, { id: 'x2', label: 'Referral letter', amount: 30 }],
   home: { offered: true, amount: 100, area: '' } });
 const feesOf = c => { const f = (c && c.fees) || DEFAULT_FEES(); if (!f.home) f.home = DEFAULT_FEES().home; return f; };
-const homeOf = c => { const h = feesOf(c).home; return { offered: !!h.offered, amount: h.amount, area: h.area || '' }; };
+const homeOf = c => { const h = feesOf(c).home; return { offered: !!h.offered, amount: publicDoc(c) ? 0 : h.amount, area: h.area || '' }; };
 const visitFee = (c, code) => { const f = feesOf(c), v = f.visits.find(x => x.code === code); return v ? v.amount : (REF.EM_CODES[code] ? REF.EM_CODES[code].fee : 0); };
-const consultFee = c => visitFee(c, feesOf(c).defaultCode || '99213');
+const consultFee = c => publicDoc(c) ? 0 : visitFee(c, feesOf(c).defaultCode || '99213');
+/* doctors at a public hospital do not charge patients; the hospital charges for tests and scans instead (hospital.js) */
+function publicDoc(c) { const pr = c && c.role === 'clinician' && c.practiceId && db.get('practices', c.practiceId); return !!(pr && pr.kind === 'hospital'); }
 
 function avatarUrl(u) { return u && u.avatarId ? '/api/users/' + u.id + '/avatar?v=' + u.avatarId.slice(-6) : null; }
 function publicUser(u) {
@@ -160,7 +162,7 @@ function publicUser(u) {
   return o;
 }
 const brief = u => u ? { id: u.id, name: u.name, role: u.role, mrn: u.mrn, dob: u.dob, sex: u.sex, insurer: u.insurer, specialty: u.specialty, credentials: u.credentials,
-  practiceId: u.practiceId, practiceName: practiceName(u.practiceId), avatar: avatarUrl(u), consultFee: u.role === 'clinician' ? consultFee(u) : undefined, home: u.role === 'clinician' ? homeOf(u) : undefined } : null;
+  practiceId: u.practiceId, practiceName: practiceName(u.practiceId), avatar: avatarUrl(u), consultFee: u.role === 'clinician' ? consultFee(u) : undefined, publicHospital: publicDoc(u) || undefined, home: u.role === 'clinician' ? homeOf(u) : undefined } : null;
 
 function audit(user, action, detail, meta = {}) {
   const m = { ...meta };
@@ -184,12 +186,25 @@ function accessType(u, p) {
   const gs = activeGrants(p.id).filter(x => x.clinicianId === u.id);
   return (gs.find(g => g.type !== 'share') || gs[0] || {}).type || null;
 }
+/* Records with HIV/AIDS (and any record a treating doctor marks confidential) are open only to the patient's own
+   doctors (primary doctor, referrals and shares) and the patient. Everyone else at a hospital sees no clinical detail. */
+const SENSITIVE = /\bHIV\b|\bAIDS\b|human immunodeficiency|acquired immun|^B2[0-4]|^Z21\b/i;
+function isRestricted(p) {
+  if (!p) return false;
+  if (p.confidential) return true;
+  const hist = (p.history && p.history.conditions) || [];
+  return (p.conditions || []).some(c => SENSITIVE.test(c.name || '') || SENSITIVE.test(c.code || '')) || hist.some(c => SENSITIVE.test(String(c)));
+}
+const isAttending = (u, p) => !!(u && p && (u.id === p.id || accessType(u, p)));
+/* hospital-wide reading: doctors and nurses of a hospital read every patient under that hospital's doctors */
+const hospitalPatient = (u, p) => { const pr = u && u.practiceId && db.get('practices', u.practiceId); if (!pr || pr.kind !== 'hospital') return false; const team = careTeam(p); return clinicianIdsOf(pr.id).some(id => team.has(id)); };
 function canAccess(u, p) {   // READ access
   if (!u || !p || p.role !== 'patient' || !activeUser(u)) return false;
   if (u.role === 'patient') return u.id === p.id;
-  if (u.role === 'clinician') return !!accessType(u, p);
+  if (u.role === 'clinician') return !!accessType(u, p) || (!isRestricted(p) && hospitalPatient(u, p));
+  if (u.role === 'nurse') return !isRestricted(p) && hospitalPatient(u, p);
   if (u.role === 'admin' || u.role === 'nurse') { const team = careTeam(p); return clinicianIdsOf(u.practiceId).some(id => team.has(id)); }
-  if (u.role === 'pharmacist') return !!(pharmacyOf(u) || {}).government && !!db.find('prescriptions', r => r.patientId === p.id && govPharmacyOf(r) === u.pharmacyId);
+  if (u.role === 'pharmacist') return !isRestricted(p) && !!(pharmacyOf(u) || {}).government && !!db.find('prescriptions', r => r.patientId === p.id && govPharmacyOf(r) === u.pharmacyId);
   return false;
 }
 const canTreat = (u, p) => u && u.role === 'clinician' && careTeam(p).has(u.id);   // WRITE access for doctors
@@ -873,8 +888,9 @@ app.get('/api/summary', auth, (req, res) => {
 /* ======================================================================
    FEES (set by each doctor)
    ====================================================================== */
-app.get('/api/fees', auth, CLIN, (req, res) => res.json({ fees: feesOf(req.user) }));
+app.get('/api/fees', auth, CLIN, (req, res) => res.json({ fees: feesOf(req.user), publicHospital: publicDoc(req.user) }));
 app.put('/api/fees', auth, CLIN, (req, res) => {
+  if (publicDoc(req.user)) return res.status(403).json({ error: 'Doctors at a public hospital do not set fees' });
   const b = req.body || {}, cur = feesOf(req.user);
   const amt = v => { const n = Math.round(Number(v) * 100) / 100; return v !== '' && v != null && Number.isFinite(n) && n >= 0 && n <= 100000 ? n : null; };
   const visits = Object.keys(REF.EM_CODES).map(code => {
@@ -949,7 +965,7 @@ app.get('/api/patients', auth, STAFF, (req, res) => {
     const last = appts.filter(a => a.status === 'done').sort((a, b) => b.completedAt - a.completedAt)[0];
     const balance = db.filter('invoices', i => i.patientId === p.id && i.practiceId === me.practiceId && i.status === 'open').reduce((s, i) => s + i.patientPortion - i.patientPaid, 0);
     const o = { ...brief(p), phone: p.phone, nextVisit: next ? next.start : null, lastVisit: last ? last.completedAt : null, balance: hospitalDesk(me) ? 0 : +balance.toFixed(2),
-      primaryClinicianName: nameOf(p.primaryClinicianId), access: me.role === 'clinician' ? accessType(me, p) : (clinIds.includes(p.primaryClinicianId) ? 'primary' : 'referral'),
+      primaryClinicianName: nameOf(p.primaryClinicianId), access: me.role === 'clinician' ? (accessType(me, p) || 'hospital') : (clinIds.includes(p.primaryClinicianId) ? 'primary' : 'referral'), restricted: isRestricted(p),
       documents: db.filter('documents', d => d.ownerId === p.id && d.kind === 'patient' && !d.deleted && canSeeDoc(me, d)).length };
     if (me.role === 'clinician') { o.conditions = (p.conditions || []).map(c => c.name); o.allergies = (p.allergies || []).map(a => a.name); }
     return o;
@@ -984,10 +1000,10 @@ app.post('/api/patients', auth, STAFF, async (req, res) => {
 });
 app.get('/api/patients/:id/chart', auth, CLIN, (req, res) => {
   const p = patientFor(req, res); if (!p) return;
-  const how = accessType(req.user, p);
+  const how = accessType(req.user, p) || 'hospital';
   if (req.query.log !== '0') audit(req.user, 'Opened chart', p.name + (how && how !== 'primary' ? ' (' + how + ')' : ''), { patientId: p.id, flag: how === 'emergency' ? 'emergency' : null });
   res.json({
-    patient: publicUser(p), access: how, readOnly: !canTreat(req.user, p), nursingNotes: HOSP.notesFor(p),
+    patient: publicUser(p), access: how, readOnly: !canTreat(req.user, p), nursingNotes: HOSP.notesFor(p), restricted: isRestricted(p), confidential: !!p.confidential, autoRestricted: isRestricted(p) && !p.confidential,
     careTeam: [...careTeam(p)].map(id => brief(db.get('users', id))),
     grants: db.filter('referrals', g => g.patientId === p.id).sort((a, b) => b.createdAt - a.createdAt).map(grantView),
     appointments: db.filter('appointments', a => a.patientId === p.id && a.status !== 'cancelled').sort((a, b) => b.start - a.start).map(a => apptView(a, req.user)),
@@ -1030,6 +1046,7 @@ app.patch('/api/patients/:id', auth, (req, res) => {
   if (!['clinician', 'admin', 'patient'].includes(req.user.role)) return res.status(403).json({ error: 'You do not have access to this' });
   const p = patientFor(req, res, null, { write: true }); if (!p) return;
   const b = req.body || {}, patch = {}, me = req.user;
+  if (me.role === 'clinician' && b.confidential != null) { patch.confidential = !!b.confidential; audit(me, b.confidential ? 'Marked record confidential' : 'Removed confidential mark', p.name, { patientId: p.id, flag: 'security' }); }
   if (me.role === 'clinician') {
     const c = cleanList(b.conditions, ['name', 'code', 'since', 'source']); if (c) patch.conditions = c;
     const a = cleanList(b.allergies, ['name', 'reaction', 'severity', 'source']); if (a) patch.allergies = a;
@@ -1303,6 +1320,13 @@ app.post('/api/appointments/:id/complete', auth, CLIN, (req, res) => {
   const total = +lines.reduce((s, l) => s + l.amount, 0).toFixed(2);
   const self = isSelfPay(p), pct = self ? 0 : REF.COVERAGE_PCT;
   const ins = +(visit.amount * pct / 100).toFixed(2), pat = +(total - ins).toFixed(2);
+  if (publicDoc(doc)) {   // public hospital: no statement for the visit
+    db.update('appointments', a.id, { status: 'done', completedAt: done, emCode: code, dx, note, instructions, followUp, avs, invoiceId: null, signedBy: doc.id });
+    audit(doc, 'Signed visit', p.name + ', ' + code + ' (public hospital, no charge)', { patientId: p.id });
+    tell(p.id, { title: 'Your visit summary is ready', link: 'visits', mail: { subject: 'Your visit summary is ready', lines: ['Your doctor has finished your visit notes.', 'Sign in to read your after-visit summary and instructions.'] } });
+    ping(practiceStaff(doc.practiceId));
+    return res.json({ appointment: apptView(a, doc), invoice: null });
+  }
   const inv = db.insert('invoices', {
     id: db.id('inv'), number: 'INV-' + (1040 + db.all('invoices').length + 1), practiceId: doc.practiceId, patientId: p.id, appointmentId: a.id, createdAt: done,
     lines, total, payer: self ? 'Self-pay' : p.insurer, coveragePct: pct, insurerPortion: ins, patientPortion: pat, patientPaid: 0, status: pat > 0 ? 'open' : 'paid',
@@ -1377,7 +1401,7 @@ function orderView(items) {
   const r0 = items[0], p = db.get('users', r0.patientId) || {}, doc = db.get('users', r0.prescriberId) || {};
   const live = items.filter(i => i.status !== 'cancelled'), filled = live.filter(i => i.status === 'dispensed').length;
   return {
-    orderId: r0.orderId, patientId: r0.patientId, government: !!govPharmacyOf(r0), createdAt: Math.min(...items.map(i => i.createdAt)), source: r0.source, preferredPharmacy: r0.preferredPharmacy,
+    orderId: r0.orderId, patientId: r0.patientId, government: !!govPharmacyOf(r0), restricted: isRestricted(p), createdAt: Math.min(...items.map(i => i.createdAt)), source: r0.source, preferredPharmacy: r0.preferredPharmacy,
     patient: { name: p.name, dob: p.dob, sex: p.sex, mrn: p.mrn, phone: p.phone, allergies: (p.allergies || []).map(a => ({ name: a.name, reaction: a.reaction, severity: a.severity })) },
     prescriber: { name: doc.name, credentials: doc.credentials, practiceName: practiceName(doc.practiceId) },
     status: !live.length ? 'cancelled' : filled === live.length ? 'completed' : filled ? 'partial' : 'open', filled, total: live.length,
@@ -1626,8 +1650,8 @@ app.get('/api/activity', auth, only('clinician', 'admin', 'pharmacist', 'owner')
 /* ---------------- linking with other EHR systems (HL7 FHIR R4) ---------------- */
 /* ---------------- hospital network: administrator, nurses, IT support (see hospital.js) ---------------- */
 const HOSP = require('./hospital')({ app, db, auth, only, audit, str, bcrypt, BCRYPT_COST, SEC, validEmail, makeLink, revokeSessions, inviteUser, publicUser, avatarUrl,
-  activeUser, ping, tell, mailer, VIDEO, BUILD, DAY, SAMPLE, careTeam, REQUIRE_MFA, IDLE_MS, sendEmail, owners, canAccess, canTreat, patientFor, publicUser, nameOf, SEC });
-const PROC = require('./procedures')({ app, db, auth, only, audit, str, tell, ping, canAccess, canTreat, nameOf, activeUser, DAY, HOSP });
+  activeUser, ping, tell, mailer, VIDEO, BUILD, DAY, SAMPLE, careTeam, REQUIRE_MFA, IDLE_MS, sendEmail, owners, canAccess, canTreat, patientFor, publicUser, nameOf, SEC, isRestricted, isAttending });
+const PROC = require('./procedures')({ app, db, auth, only, audit, str, tell, ping, canAccess, canTreat, nameOf, activeUser, DAY, HOSP, isRestricted, isAttending, careTeam });
 const FHIR = require('./fhir')({ app, express, db, audit, str, BASE_URL, auth, only, patientFor, canTreat, activeUser, tell, SEC });
 
 /* ======================================================================

@@ -53,7 +53,7 @@ const NETWORK = {
 
 module.exports = function hospital(x) {
   const { app, db, auth, only, audit, str, bcrypt, BCRYPT_COST, SEC, validEmail, makeLink, revokeSessions, inviteUser, publicUser, avatarUrl,
-    activeUser, ping, tell, mailer, VIDEO, BUILD, DAY, SAMPLE, careTeam, REQUIRE_MFA, IDLE_MS, owners } = x;
+    activeUser, ping, tell, mailer, VIDEO, BUILD, DAY, SAMPLE, careTeam, REQUIRE_MFA, IDLE_MS, owners, isRestricted } = x;
   const SERVICE_CODES = require('./procedures').SERVICES.map(s => s.code);
 
   /* ---------------- helpers ---------------- */
@@ -225,6 +225,24 @@ module.exports = function hospital(x) {
   app.post('/api/hospital/staff/:id/reset', ...ADMIN, async (req, res) => resetLink(req, res, hospitalStaff(req, res)));
 
   /* staff activity: what happened, by whom, but never which patient or what was in their record */
+  /* the hospital's charges for tests, scans and treatment (doctors' visits at a public hospital are free) */
+  const SVCS = () => require('./procedures').SERVICES;
+  app.get('/api/hospital/charges', ...ADMIN, (req, res) => {
+    const h = req.hospital, since = Date.now() - 30 * DAY, ch = h.charges || {};
+    const list = db.filter('procedures', p => p.hospitalId === h.id && p.status !== 'cancelled' && (p.start || p.createdAt) >= since && p.charge > 0);
+    const sum = f => +list.filter(f).reduce((s, p) => s + p.charge, 0).toFixed(2);
+    const by = SVCS().map(s => { const l = list.filter(p => p.service === s.code); return { code: s.code, name: s.name, cat: s.cat, price: ch[s.code] || 0, count: l.length,
+      paid: +l.filter(p => p.payment === 'paid').reduce((t, p) => t + p.charge, 0).toFixed(2), unpaid: +l.filter(p => p.payment === 'unpaid').reduce((t, p) => t + p.charge, 0).toFixed(2) }; });
+    res.json({ services: by, currency: 'EC$', note: h.chargesNote || '', totals: { billed: sum(() => true), paid: sum(p => p.payment === 'paid'), unpaid: sum(p => p.payment === 'unpaid'), waived: sum(p => p.payment === 'waived'), count: list.length } });
+  });
+  app.put('/api/hospital/charges', ...ADMIN, (req, res) => {
+    const b = req.body || {}, h = req.hospital, next = {};
+    SVCS().forEach(s => { const v = Number((b.prices || {})[s.code]); next[s.code] = Number.isFinite(v) && v >= 0 && v <= 100000 ? Math.round(v * 100) / 100 : ((h.charges || {})[s.code] || 0); });
+    h.charges = next; if (b.note != null) h.chargesNote = str(b.note, 400); db.save();
+    audit(req.user, 'Updated hospital charges', SVCS().map(s => s.name + ' ' + (next[s.code] ? 'EC$' + next[s.code] : 'free')).join(', '));
+    res.json({ ok: true });
+  });
+
   app.get('/api/hospital/activity', ...ADMIN, (req, res) => {
     const h = req.hospital, ids = new Set(staffOf(h).map(u => u.id));
     const list = db.all('audit').filter(e => e.practiceId === h.id || ids.has(e.uid)).slice(-200).reverse().map(e => ({ at: e.at, action: e.action, who: (db.get('users', e.uid) || {}).name || 'System',
@@ -292,6 +310,7 @@ module.exports = function hospital(x) {
   const nursePatient = (req, res) => {
     const p = db.get('users', req.params.id);
     if (!p || p.role !== 'patient' || !careTeamHas(p, clinicianIds(req.hospital))) { deny(req, res, 'patient record ' + req.params.id); return null; }
+    if (isRestricted(p)) { audit(req.user, 'Access denied', 'restricted record', { patientId: p.id, flag: 'denied' }); res.status(403).json({ error: 'This record is restricted to the patient\'s attending doctor. Ask the doctor for what you need.', code: 'restricted' }); return null; }
     return p;
   };
   const apptRow = (a, h) => { const p = db.get('users', a.patientId) || {}, c = db.get('users', a.clinicianId) || {};
@@ -317,7 +336,7 @@ module.exports = function hospital(x) {
     res.json({ patients: db.filter('users', p => p.role === 'patient' && careTeamHas(p, ids)).sort((a, b) => a.name.localeCompare(b.name)).map(p => {
       const v = (p.vitals || []).slice(-1)[0];
       return { id: p.id, name: p.name, mrn: p.mrn || '', age: ageOf(p.dob), sex: p.sex || '', primaryDoctor: (db.get('users', p.primaryClinicianId) || {}).name || '',
-        allergies: (p.allergies || []).map(a => a.name), lastVitals: v ? v.at : null, sample: !!p.sample };
+        allergies: (p.allergies || []).map(a => a.name), lastVitals: v ? v.at : null, sample: !!p.sample, restricted: isRestricted(p) };
     }) });
   });
   /* the nursing chart: what a nurse needs for safe care, and nothing else (no doctor notes, documents, billing or prescribing) */
@@ -501,8 +520,21 @@ module.exports = function hospital(x) {
       docs[key] = d;
     }
     db.filter('facilities', f => f.networkId === h.id && !Array.isArray(f.offers)).forEach(f => { f.offers = PROC.defaultOffers(f); });
+    if (!h.charges) { h.charges = { xray: 60, us: 120, ct: 450, mri: 950, mammo: 150, ecg: 40, echo: 250, stress: 300, lab: 30, dialysis: 0, endo: 400, physio: 35 };
+      h.chargesNote = 'Demo prices. Children, pensioners and exempt patients can be marked as waived at the desk.'; }
+    db.filter('invoices', i => i.practiceId === h.id).forEach(i => db.remove('invoices', i.id));   // public hospital: no visit statements
+    db.filter('appointments', a => a.invoiceId && !db.get('invoices', a.invoiceId)).forEach(a => { a.invoiceId = null; });
     PROC.demoBookings(h, docs);
+    PROC.applyCharges(h);
+    /* demo: one patient with HIV, so the restricted-record rule can be shown */
+    const im = docs.im && db.find('users', p => p.role === 'patient' && p.primaryClinicianId === docs.im.id);
+    if (im && !db.find('users', p => p.demoRestricted)) {
+      im.demoRestricted = true;
+      im.conditions = (im.conditions || []).concat({ id: db.id('c'), name: 'HIV infection, on treatment', code: 'B20', since: '2019' });
+      im.meds = (im.meds || []).concat({ id: db.id('c'), name: 'Dolutegravir/lamivudine/tenofovir 50/300/300 mg', dose: '1 tablet', freq: 'Once daily', status: 'active' });
+    }
     try { if (await PROC.demoScans(h, docs)) console.log('  Demo scan images added to 5 completed tests.'); } catch (e) { console.error('demo scans:', e.message); }
+    PROC.applyCharges(h);
     db.save();
     if (added) console.log('  Demo hospital network: added ' + added + ' accounts (specialists and the government pharmacy).');
   }

@@ -290,6 +290,8 @@ const NAV = {
     { g: 'Pharmacy network' }, { r: 'dashboard', l: 'Prescriptions', i: 'pill', b: 'openItems' }, { r: 'activity', l: 'Dispensing log', i: 'clock' }, { r: 'security', l: 'Security', i: 'shield' }]
 };
 /* a role can have a variant (e.g. admissions staff at a hospital): its own menu and pages */
+/* doctors at a public hospital do not charge patients */
+const isPublicDoc = () => !!(S.user && S.user.role === 'clinician' && S.user.orgKind === 'hospital');
 const roleKey = u => (u && window.ROLE_KEY && window.ROLE_KEY(u)) || (u && u.role);
 const NAV_ALIAS = { book: 'visits', call: null, chart: 'patients', patient: 'patients', encounter: 'schedule', messages: null };
 function route() {
@@ -1188,7 +1190,7 @@ CV.chart = async param => {
   else banner.querySelector('.actions').append(btn('Patient file', 'btn-ghost btn-sm', () => go('files/' + p.id), 'doc'), btn('Message', 'btn-ghost btn-sm', () => composeMessage({ patientId: p.id, patientName: p.name }), 'msg'), btn('Schedule', 'btn-primary btn-sm', () => newApptDialog({ patientId: p.id }), 'cal'));
   if (!C.readOnly && typeof openFhirImport === 'function') banner.querySelector('.actions').append(btn('Import records', 'btn-ghost btn-sm', () => openFhirImport(p), 'upload'), btn('Export FHIR', 'btn-ghost btn-sm', () => downloadFile('/api/patients/' + p.id + '/fhir', 'record-fhir.json'), 'download'));
   banner.querySelector('.avatar').replaceWith(avatarEl(p, 'lg'));
-  const tabs = h(`<div class="tabs" style="margin-top:16px">${[['summary', 'Summary'], ['visits', 'Visits'], ['results', 'Results'], ['messages', 'Messages'], ['files', 'Documents'], ['careteam', 'Care team'], ['billing', 'Billing']].map(([k, l]) => `<button class="${k === tab ? 'on' : ''}" data-t="${k}">${l}</button>`).join('')}</div>`);
+  const tabs = h(`<div class="tabs" style="margin-top:16px">${[['summary', 'Summary'], ['visits', 'Visits'], ['results', 'Results'], ['messages', 'Messages'], ['files', 'Documents'], ['careteam', 'Care team'], ['billing', 'Billing']].filter(([k]) => !(k === 'billing' && isPublicDoc())).map(([k, l]) => `<button class="${k === tab ? 'on' : ''}" data-t="${k}">${l}</button>`).join('')}</div>`);
   tabs.querySelectorAll('button').forEach(b => b.onclick = () => go('chart/' + pid + '/' + b.dataset.t));
   const save = async patch => { await api('/patients/' + pid, { method: 'PATCH', body: patch }); toast('Chart updated'); render(); };
   let body;
@@ -1396,9 +1398,9 @@ CV.encounter = async aid => {
     <form class="frow" style="margin-top:12px;align-items:end"><div class="field" style="margin:0"><label for="rx_n">Medication and strength</label><input id="rx_n" type="text" placeholder="e.g. Amlodipine 5 mg tablets"></div>
     <div class="field" style="margin:0"><label for="rx_d">Directions</label><input id="rx_d" type="text" placeholder="e.g. Once daily"></div>
     <div class="field" style="margin:0"><label for="rx_q">Quantity</label><input id="rx_q" type="text" placeholder="e.g. 30 tablets"></div>
-    <div class="field" style="margin:0"><label for="rx_p">Preferred pharmacy</label><select id="rx_p"><option value="">Any pharmacy</option>${S.meta.pharmacies.map(x => `<option ${x === p.preferredPharmacy ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
-    <button class="btn btn-primary" type="submit">${ic('send', 15)}Send to pharmacies</button></form>
-    <p class="small muted" style="margin-top:8px">${ic('shield', 12)} Each prescription goes straight to the whole pharmacy network. Whichever pharmacy has it in stock can fill it.</p></div>`);
+    ${isPublicDoc() ? '' : `<div class="field" style="margin:0"><label for="rx_p">Preferred pharmacy</label><select id="rx_p"><option value="">Any pharmacy</option>${S.meta.pharmacies.map(x => `<option ${x === p.preferredPharmacy ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>`}
+    <button class="btn btn-primary" type="submit">${ic('send', 15)}${isPublicDoc() ? 'Send' : 'Send to pharmacies'}</button></form>
+    <p class="small muted" style="margin-top:8px">${ic('shield', 12)} ${isPublicDoc() ? 'Prescriptions from a public hospital go to the hospital\'s government pharmacy only.' : 'Each prescription goes straight to the whole pharmacy network. Whichever pharmacy has it in stock can fill it.'}</p></div>`);
   rxC.append(rxBody);
   const drawRx = () => {
     const l = rxBody.querySelector('#rxList'); l.innerHTML = '';
@@ -1420,11 +1422,11 @@ CV.encounter = async aid => {
   const dxSel = new Set((a.dx && a.dx.length) ? a.dx : sug.dx);
   const coding = card('Coding and sign', null, h(`<span class="pill accent">${ic('spark', 12)} Suggested from the chart</span>`));
   const cb = h(`<div class="card-body">
-    <div class="frow"><div class="field" style="margin:0"><label for="enc_em">Visit level (E/M, telehealth)</label><select id="enc_em">${myFees().visits.map(x => `<option value="${x.code}" ${x.code === (a.emCode || sug.code) ? 'selected' : ''}>${x.code}-95 · ${esc(x.label)} · ${money(x.amount)}</option>`).join('')}</select></div>
+    <div class="frow"><div class="field" style="margin:0"><label for="enc_em">Visit level (E/M, telehealth)</label><select id="enc_em">${myFees().visits.map(x => `<option value="${x.code}" ${x.code === (a.emCode || sug.code) ? 'selected' : ''}>${x.code}-95 · ${esc(x.label)}${isPublicDoc() ? '' : ' · ' + money(x.amount)}</option>`).join('')}</select></div>
     <div class="field" style="margin:0"><label for="enc_fu">Follow-up</label><select id="enc_fu">${['As needed', '1 week', '2 weeks', '4 weeks', '6 weeks', '3 months'].map(x => `<option ${x === (a.followUp || '4 weeks') ? 'selected' : ''}>${x}</option>`).join('')}</select></div></div>
     <div class="field"><label>Diagnoses (ICD-10)</label><div class="dxpick" id="dxpick"></div></div>
-    ${myFees().extras.length ? `<div class="field"><label>Extra items (your fees, paid by the patient)</label><div class="wrapflex" id="enc_extras">${myFees().extras.map(x => `<label class="check" style="margin:0 12px 0 0"><input type="checkbox" value="${esc(x.id)}"> ${esc(x.label)} · ${money(x.amount)}</label>`).join('')}</div></div>` : ''}
-    <p class="small faint" style="margin-top:8px">Fees come from your fee schedule. <a href="#/fees">Edit fees</a></p></div>`);
+    ${!isPublicDoc() && myFees().extras.length ? `<div class="field"><label>Extra items (your fees, paid by the patient)</label><div class="wrapflex" id="enc_extras">${myFees().extras.map(x => `<label class="check" style="margin:0 12px 0 0"><input type="checkbox" value="${esc(x.id)}"> ${esc(x.label)} · ${money(x.amount)}</label>`).join('')}</div></div>` : ''}
+    <p class="small faint" style="margin-top:8px">${isPublicDoc() ? 'Public hospital: the patient is not charged for this visit.' : 'Fees come from your fee schedule. <a href="#/fees">Edit fees</a>'}</p></div>`);
   coding.append(cb);
   const dxp = cb.querySelector('#dxpick');
   S.meta.icd.forEach(x => { const b = h(`<button type="button" class="${dxSel.has(x.code) ? 'on' : ''}" title="${esc(x.name)}">${esc(x.code)} · ${esc(x.name.length > 34 ? x.name.slice(0, 32) + '…' : x.name)}</button>`); b.onclick = () => { dxSel.has(x.code) ? dxSel.delete(x.code) : dxSel.add(x.code); b.classList.toggle('on'); updEst(); }; dxp.append(b); });
@@ -1433,6 +1435,7 @@ CV.encounter = async aid => {
     const code = cb.querySelector('#enc_em').value, visit = myVisitFee(code), self = /self/i.test(p.insurer || 'Self-pay');
     const extra = encExtras().reduce((s, id) => s + ((myFees().extras.find(x => x.id === id) || {}).amount || 0), 0), fee = visit + extra;
     const ins = self ? 0 : visit * S.meta.coveragePct / 100;
+    if (isPublicDoc()) { sign.querySelector('#enc_est').innerHTML = `<b>No charge</b> (public hospital) · ${dxSel.size} ${dxSel.size === 1 ? 'diagnosis' : 'diagnoses'}`; return; }
     sign.querySelector('#enc_est').innerHTML = `Charge <b>${money(fee)}</b> · ${self ? 'Self-pay' : esc(p.insurer) + ' ' + money(ins)} · patient ${money(fee - ins)} · ${dxSel.size} ${dxSel.size === 1 ? 'diagnosis' : 'diagnoses'}`;
   };
   const encExtras = () => [...cb.querySelectorAll('#enc_extras input:checked')].map(x => x.value);
@@ -1441,10 +1444,10 @@ CV.encounter = async aid => {
     const body = { note: noteTa.value, instructions: instTa.value, emCode: cb.querySelector('#enc_em').value, dx: [...dxSel], followUp: cb.querySelector('#enc_fu').value, extras: encExtras() };
     if (!body.note.trim()) throw new Error('Write the visit note before signing');
     if (!body.dx.length) throw new Error('Choose at least one diagnosis');
-    const ok = await confirmDialog('Sign this visit?', 'The note will be locked, the after visit summary sent to ' + p.name + ', and a statement created from your fee schedule.', 'Sign and complete');
+    const ok = await confirmDialog('Sign this visit?', 'The note will be locked, the after visit summary sent to ' + p.name + (isPublicDoc() ? '.' : ', and a statement created from your fee schedule.'), 'Sign and complete');
     if (!ok) return;
     const r = await api('/appointments/' + a.id + '/complete', { body });
-    toast('Visit signed. ' + r.invoice.number + ' created.');
+    toast('Visit signed. ' + (r.invoice ? r.invoice.number + ' created.' : 'No charge at a public hospital.'));
     render();
   }, 'check'));
   coding.append(sign);
@@ -1727,6 +1730,7 @@ function accessPill(access, primaryName) {
   if (access === 'referral') return `<span class="pill info" title="Primary: ${esc(primaryName || '')}">Referred</span>`;
   if (access === 'emergency') return '<span class="pill crit">Emergency</span>';
   if (access === 'share') return '<span class="pill neutral">Shared (read-only)</span>';
+  if (access === 'hospital') return '<span class="pill neutral">Hospital record (read only)</span>';
   if (access === 'patient') return '<span class="pill info">Chosen by patient</span>';
   return '<span class="pill neutral">-</span>';
 }

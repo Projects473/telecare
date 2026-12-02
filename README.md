@@ -178,6 +178,18 @@ can only reach booking endpoints.
 | Admissions | Appointments, check-in, registration, booking tests and scans (including from outside referrals) | Medical records, results, documents, billing |
 | IT support | System status; staff accounts (unlock, reset two-step, sign out, reset links); sign-in log; connected systems; errors the app recorded; problem reports to the platform owner | Any patient information |
 
+**Reading records across the hospital.** Every doctor and nurse at a hospital can read the record of any patient
+under that hospital's doctors (doctors read only, unless they are the patient's own doctor). **Restricted records:**
+a patient with HIV or AIDS on their problem list (ICD-10 B20 to B24, Z21, or the words), or whose record a treating
+doctor marks confidential, can be opened only by the patient's own doctors (primary doctor, referrals, shares,
+or logged emergency access). Other hospital doctors, nurses and the government pharmacy see the name only, and the
+reason and results of that patient's tests are hidden from them. Every refused attempt is logged.
+
+**Charges.** Doctors at a public hospital do not charge for visits: no fee schedule, no statement when a visit is
+signed, and patients see "No charge (public hospital)" when booking. The hospital administrator sets prices for tests,
+scans and treatment (Charges page, with totals but no patient names). The charge is shown when ordering and booking
+and to the patient; admissions record payment (receipt number) or a waiver (reason) at the desk.
+
 **Prescriptions.** A hospital doctor's prescriptions go to the hospital's government pharmacy only. Private doctors'
 prescriptions go to the private pharmacy network as before; the government pharmacy is not offered to them.
 

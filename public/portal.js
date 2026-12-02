@@ -1442,7 +1442,7 @@ function drawBooking(box) {
     const docCard = (c, tag, why, at) => {
       const fee = (c.consultFee || 0) + (B.visitType === 'Home visit' && c.home ? c.home.amount : 0);
       const el = h(`<button type="button" class="docopt ${B.clinicianId === c.id ? 'on' : ''}"><span class="av"></span><span class="main"><span class="tag">${tag}</span><b>${esc(c.name)}</b><span class="small muted">${esc(c.specialty || 'Doctor')}${c.practiceName ? ' · ' + esc(c.practiceName) : ''}</span>
-        ${why ? `<span class="small why">${ic('spark', 12)} ${esc(why)}</span>` : ''}<span class="small">${at ? 'Earliest: <b>' + esc(dayLabel(at)) + ', ' + fmtTime(at) + '</b> · ' : ''}${money(fee)}${B.visitType === 'Home visit' ? ' incl. call-out' : ''}</span></span></button>`);
+        ${why ? `<span class="small why">${ic('spark', 12)} ${esc(why)}</span>` : ''}<span class="small">${at ? 'Earliest: <b>' + esc(dayLabel(at)) + ', ' + fmtTime(at) + '</b> · ' : ''}${c.publicHospital ? 'No charge (public hospital)' : money(fee) + (B.visitType === 'Home visit' ? ' incl. call-out' : '')}</span></span></button>`);
       el.querySelector('.av').replaceWith(avatarEl(c));
       el.onclick = () => { B.clinicianId = c.id; B.start = null; drawBooking(box); };
       return el;
@@ -1491,9 +1491,9 @@ function drawBooking(box) {
           ${B.photos.length ? `<div class="kv"><span>Photos</span><b>${B.photos.length} attached</b></div>` : ''}</div>
         <div class="card-pad" style="background:var(--surface-2);border-radius:12px">
           <div class="kv"><span>Insurance</span><b>${esc(B.me.insurer || 'Self-pay')}</b></div>
-          <div class="kv"><span>Consultation fee</span><b>${money(fee)}</b></div>${home ? `<div class="kv"><span>Home visit call-out</span><b>${money(callout)}</b></div>` : ''}
+          ${cl.publicHospital ? `<div class="kv"><span>Consultation fee</span><b>No charge</b></div><p class="small muted" style="margin-top:6px">${esc(cl.practiceName || 'This')} is a public hospital: there is no charge for the visit. Tests and scans may have a hospital charge.</p></div></div></div>` : `<div class="kv"><span>Consultation fee</span><b>${money(fee)}</b></div>${home ? `<div class="kv"><span>Home visit call-out</span><b>${money(callout)}</b></div>` : ''}
           <div class="kv"><span>Your estimated cost</span><b style="color:var(--accent-d)">${money(est)}</b></div>
-          <p class="small muted" style="margin-top:6px">${self ? 'You will be billed after the visit.' : 'Your insurer usually covers ' + S.meta.coveragePct + '% of the consultation. '}${home ? 'The call-out fee is paid by you. ' : ''}The final amount depends on the visit.</p></div></div></div>`));
+          <p class="small muted" style="margin-top:6px">${self ? 'You will be billed after the visit.' : 'Your insurer usually covers ' + S.meta.coveragePct + '% of the consultation. '}${home ? 'The call-out fee is paid by you. ' : ''}The final amount depends on the visit.</p></div></div></div>`}`));
     box.append(nav(() => step(3), 'Confirm booking', async () => {
       try {
         const { appointment } = await api('/appointments', { body: { start: B.start, reason: B.reason.trim() || B.cat, category: B.cat, intake: B.answers, summary: B.summary, triage: B.triage, clinicianId: B.clinicianId,
