@@ -21,8 +21,10 @@
 'use strict';
 
 const HOSP_ROLES = ['hospadmin', 'nurse', 'itstaff'];
-const STAFF_ROLES = ['clinician', 'nurse', 'admin', 'itstaff'];   // what a hospital administrator may create
-const ROLE_LABEL = { hospadmin: 'Hospital administrator', clinician: 'Doctor', nurse: 'Nurse', admin: 'Admissions & records', itstaff: 'IT support' };
+const STAFF_ROLES = ['clinician', 'nurse', 'pharmacist', 'admin', 'itstaff'];   // what a hospital administrator may create
+const SPECIALTIES = ['Anaesthesiology', 'Cardiology', 'Dermatology', 'Emergency Medicine', 'Endocrinology', 'Family Medicine', 'Gastroenterology', 'General Practice', 'General Surgery', 'Internal Medicine',
+  'Nephrology', 'Neurology', 'Obstetrics and Gynaecology', 'Oncology', 'Ophthalmology', 'Orthopaedics', 'Otolaryngology (Ear, Nose and Throat)', 'Paediatrics', 'Psychiatry', 'Pulmonology', 'Radiology', 'Urology'];
+const ROLE_LABEL = { hospadmin: 'Hospital administrator', clinician: 'Doctor', nurse: 'Nurse', pharmacist: 'Pharmacist (government pharmacy)', admin: 'Admissions (bookings)', itstaff: 'IT support' };
 const KIND_LABEL = { hospital: 'Hospital', health_centre: 'Health centre', medical_station: 'Medical station', partner: 'Partner facility' };
 const PARISHES = ["St. George", 'St. Andrew', 'St. David', 'St. John', 'St. Mark', 'St. Patrick', 'Carriacou', 'Petite Martinique'];
 
@@ -51,7 +53,8 @@ const NETWORK = {
 
 module.exports = function hospital(x) {
   const { app, db, auth, only, audit, str, bcrypt, BCRYPT_COST, SEC, validEmail, makeLink, revokeSessions, inviteUser, publicUser, avatarUrl,
-    activeUser, ping, tell, mailer, VIDEO, BUILD, DAY, SAMPLE, careTeam, REQUIRE_MFA, IDLE_MS } = x;
+    activeUser, ping, tell, mailer, VIDEO, BUILD, DAY, SAMPLE, careTeam, REQUIRE_MFA, IDLE_MS, owners } = x;
+  const SERVICE_CODES = require('./procedures').SERVICES.map(s => s.code);
 
   /* ---------------- helpers ---------------- */
   const hospitalOf = u => { const p = u && u.practiceId && db.get('practices', u.practiceId); return p && p.kind === 'hospital' ? p : null; };
@@ -77,7 +80,7 @@ module.exports = function hospital(x) {
     invited: !u.passwordChangedAt && !u.demoAccount && !!db.find('tokens', t => t.uid === u.id && t.kind === 'invite' && !t.usedAt), lastSignIn: lastSignIn(u.id), sessions: sessionsOf(u.id), createdAt: u.createdAt });
   const facilityView = f => ({ id: f.id, name: f.name, kind: f.kind, kindLabel: KIND_LABEL[f.kind] || f.kind, parish: f.parish || '', location: f.location || '', parentId: f.parentId || '',
     parentName: facilityName(f.parentId), main: !!f.main, linked: f.linked !== false, ownership: f.ownership || 'public', phone: f.phone || '', services: f.services || '', notes: f.notes || '',
-    staff: db.filter('users', u => u.facilityId === f.id && !u.disabled).length, createdAt: f.createdAt });
+    offers: f.offers || [], staff: db.filter('users', u => u.facilityId === f.id && !u.disabled).length, createdAt: f.createdAt });
 
   /* ---------------- summary (badges and the side panel) ---------------- */
   function summary(me) {
@@ -94,6 +97,7 @@ module.exports = function hospital(x) {
       out.locked = staff.filter(u => u.lockedUntil && u.lockedUntil > Date.now()).length;
       out.noMfa = staff.filter(u => !u.disabled && !(u.mfa && u.mfa.enabled)).length;
       out.systemAlerts = (db.isFenced() ? 1 : 0) + (db.mode === 'postgres' ? 0 : 1) + (db.encrypted ? 0 : 1) + (db.verifyAudit().ok ? 0 : 1);
+      out.ticketReplies = db.filter('tickets', t => t.hospitalId === h.id && t.unreadIT).length;
     }
     if (me.role === 'nurse') {
       const ids = clinicianIds(h), s0 = startOfToday();
@@ -120,9 +124,18 @@ module.exports = function hospital(x) {
       hospitals: facs.filter(f => f.kind === 'hospital').map(facilityView), partners: facs.filter(f => f.kind === 'partner').map(facilityView) });
   });
   const careTeamHas = (p, ids) => { const t = careTeam(p); return ids.some(id => t.has(id)); };
+  /* each hospital has a government pharmacy: its doctors' prescriptions go there and nowhere else */
+  const govPharmacy = h => h.pharmacyId ? db.get('pharmacies', h.pharmacyId) : null;
+  function ensureGovPharmacy(h) {
+    let ph = govPharmacy(h); if (ph) return ph;
+    ph = db.insert('pharmacies', { id: db.id('ph'), name: 'Government Pharmacy, ' + h.name.replace(/, Grenada$/, ''), government: true, networkId: h.id, status: 'approved', approvedAt: Date.now(),
+      ownerId: h.ownerId, address: "St. George's", regNumber: 'Ministry of Health', createdAt: Date.now() });
+    h.pharmacyId = ph.id; db.save(); return ph;
+  }
+  const pharmacistFields = h => { const ph = ensureGovPharmacy(h); return { pharmacyId: ph.id, pharmacy: ph.name, credentials: 'RPh' }; };
 
   app.get('/api/hospital/facilities', ...H('hospadmin'), (req, res) => {
-    res.json({ facilities: db.filter('facilities', f => f.networkId === req.hospital.id).map(facilityView), parishes: PARISHES, kinds: KIND_LABEL });
+    res.json({ facilities: db.filter('facilities', f => f.networkId === req.hospital.id).map(facilityView), parishes: PARISHES, kinds: KIND_LABEL, services: require('./procedures').SERVICES.map(s => ({ code: s.code, name: s.name, cat: s.cat })) });
   });
   /* the facility list (names only) for doctors and nurses picking where they work is not needed: the administrator assigns it */
   app.post('/api/hospital/facilities', ...ADMIN, (req, res) => {
@@ -141,6 +154,7 @@ module.exports = function hospital(x) {
     if (!f || f.networkId !== req.hospital.id) return deny(req, res, 'facility ' + req.params.id);
     const patch = {};
     ['phone', 'services', 'notes', 'location'].forEach(k => { if (b[k] != null) patch[k] = str(b[k], k === 'phone' ? 40 : 600); });
+    if (Array.isArray(b.offers) && f.kind !== 'partner') patch.offers = SERVICE_CODES.filter(c => b.offers.includes(c));
     if (f.kind === 'partner') {   // public facilities belong to the Ministry network: their name and link stay fixed
       if (b.name != null && str(b.name, 120)) patch.name = str(b.name, 120);
       if (b.parish != null) patch.parish = PARISHES.includes(b.parish) ? b.parish : '';
@@ -153,7 +167,7 @@ module.exports = function hospital(x) {
 
   app.get('/api/hospital/staff', ...ADMIN, (req, res) => {
     const h = req.hospital;
-    res.json({ staff: staffOf(h).sort((a, b) => a.name.localeCompare(b.name)).map(u => staffView(u, h)), roles: STAFF_ROLES.map(r => ({ id: r, label: ROLE_LABEL[r] })),
+    res.json({ staff: staffOf(h).sort((a, b) => a.name.localeCompare(b.name)).map(u => staffView(u, h)), roles: STAFF_ROLES.map(r => ({ id: r, label: ROLE_LABEL[r] })), specialties: SPECIALTIES, pharmacy: (govPharmacy(h) || {}).name || '',
       facilities: db.filter('facilities', f => f.networkId === h.id && f.linked !== false && f.kind !== 'partner').map(f => ({ id: f.id, name: f.name, kind: f.kind })) });
   });
   const validFacility = (h, id) => { const f = facility(id); return f && f.networkId === h.id && f.kind !== 'partner' ? f.id : null; };
@@ -166,9 +180,10 @@ module.exports = function hospital(x) {
     const facilityId = validFacility(h, b.facilityId) || h.facilityId;
     if (role === 'clinician' && !str(b.licenceNumber, 40)) return res.status(400).json({ error: 'Enter the doctor\'s Medical and Dental Council registration number' });
     const u = db.insert('users', { id: db.id('u'), role, name, email, practiceId: h.id, facilityId, status: 'active', emailNotifications: true, createdBy: me.id, createdAt: Date.now(),
-      title: str(b.title, 80) || (role === 'nurse' ? 'Registered Nurse' : role === 'admin' ? 'Admissions & Records' : role === 'itstaff' ? 'IT Support' : 'Medical Officer'),
+      title: str(b.title, 80) || (role === 'nurse' ? 'Registered Nurse' : role === 'admin' ? 'Admissions Officer' : role === 'itstaff' ? 'IT Support' : role === 'pharmacist' ? 'Pharmacist' : 'Medical Officer'),
       ...(role === 'clinician' ? { credentials: str(b.credentials, 30) || 'MBBS', specialty: str(b.specialty, 80) || 'General Practice', licenceNumber: str(b.licenceNumber, 40) } : {}),
       ...(role === 'nurse' ? { credentials: str(b.credentials, 30) || 'RN' } : {}),
+      ...(role === 'pharmacist' ? pharmacistFields(h) : {}),
       passHash: await bcrypt.hash(SEC.newToken(), BCRYPT_COST) });
     const link = await inviteUser(u, me, h.name);
     audit(me, 'Created ' + ROLE_LABEL[role].toLowerCase() + ' account', name + ' at ' + facilityName(facilityId), { flag: 'security' });
@@ -187,6 +202,7 @@ module.exports = function hospital(x) {
       if (!STAFF_ROLES.includes(b.role)) return res.status(400).json({ error: 'Choose a role' });
       if (b.role === 'clinician' && !(u.licenceNumber || str(b.licenceNumber, 40))) return res.status(400).json({ error: 'A doctor needs a Medical and Dental Council registration number' });
       patch.role = b.role; changes.push('role ' + ROLE_LABEL[u.role] + ' to ' + ROLE_LABEL[b.role]);
+      if (b.role === 'pharmacist') Object.assign(patch, pharmacistFields(h)); else if (u.role === 'pharmacist') Object.assign(patch, { pharmacyId: null, pharmacy: null });
     }
     if (b.facilityId != null) { const fid = validFacility(h, b.facilityId); if (!fid) return res.status(400).json({ error: 'Choose a facility in your network' }); if (fid !== u.facilityId) { patch.facilityId = fid; changes.push('facility to ' + facilityName(fid)); } }
     if (b.title != null) patch.title = str(b.title, 80);
@@ -348,6 +364,76 @@ module.exports = function hospital(x) {
   function notesFor(p) { return db.filter('nursenotes', n => n.patientId === p.id).sort((a, b) => b.at - a.at).slice(0, 40).map(noteView); }
 
   /* ======================================================================
+     BUGS AND ERRORS: IT support reports problems to the platform owner
+     ====================================================================== */
+  const ERR_MAX = 300;
+  function recordError(e) {
+    const list = db.all('errors');
+    const msg = str(e.message, 300).replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[email]');   // no personal details in the error log
+    const prev = list[list.length - 1];
+    if (prev && prev.message === msg && prev.where === e.where && Date.now() - prev.at < 6e4) { prev.count = (prev.count || 1) + 1; prev.at = Date.now(); db.save(); return; }
+    db.insert('errors', { id: db.id('er'), at: Date.now(), source: e.source, message: msg, where: str(e.where, 160), role: e.role || '', build: BUILD, browser: str(e.browser, 80), count: 1 });
+    if (list.length > ERR_MAX) list.splice(0, list.length - ERR_MAX);
+  }
+  const errLimit = SEC_LIMIT();
+  function SEC_LIMIT() { const hits = new Map(); return key => { const now = Date.now(), h = (hits.get(key) || []).filter(t => now - t < 6e4); h.push(now); hits.set(key, h); return h.length > 20; }; }
+  /* the app reports its own errors (any signed-in user; message and page only, never record contents) */
+  app.post('/api/client-error', auth, (req, res) => {
+    if (errLimit(req.user.id)) return res.json({ ok: true });
+    const b = req.body || {};
+    recordError({ source: 'browser', message: b.message, where: str(b.where, 60).replace(/\/[a-z]+_[A-Za-z0-9]+/g, '/:id'), role: req.user.role, browser: b.browser });
+    res.json({ ok: true });
+  });
+  const errView = e => ({ id: e.id, at: e.at, source: e.source, message: e.message, where: e.where, role: e.role, build: e.build, browser: e.browser || '', count: e.count || 1 });
+  const ticketView = (t, me) => ({ id: t.id, number: t.number, title: t.title, area: t.area, severity: t.severity, status: t.status, createdAt: t.createdAt, updatedAt: t.updatedAt,
+    from: t.fromName, hospital: t.hospital, system: t.system || null, errorRef: t.errorRef ? errView(db.get('errors', t.errorRef) || {}) : null,
+    messages: t.messages.map(m => ({ at: m.at, by: m.byName, owner: !!m.owner, text: m.text })), unread: me && me.role === 'owner' ? !!t.unreadOwner : !!t.unreadIT });
+  const AREAS = ['Signing in', 'Video visits', 'Booking', 'Patient records', 'Prescriptions', 'Tests and scans', 'Email', 'Speed', 'Other'];
+  app.get('/api/hospital/it/errors', ...IT, (req, res) => res.json({ errors: db.all('errors').filter(e => e.at > Date.now() - 7 * DAY).slice(-100).reverse().map(errView) }));
+  app.get('/api/hospital/it/tickets', ...IT, (req, res) => res.json({ tickets: db.filter('tickets', t => t.hospitalId === req.hospital.id).sort((a, b) => b.updatedAt - a.updatedAt).map(t => ticketView(t, req.user)), areas: AREAS }));
+  app.post('/api/hospital/it/tickets', ...IT, (req, res) => {
+    const b = req.body || {}, title = str(b.title, 140), text = str(b.description, 4000);
+    if (!title || !text) return res.status(400).json({ error: 'Give the problem a title and describe what happened' });
+    const err = b.errorId ? db.get('errors', b.errorId) : null;
+    const t = db.insert('tickets', { id: db.id('tk'), number: 'TG-' + (1000 + db.all('tickets').length + 1), hospitalId: req.hospital.id, hospital: req.hospital.name, fromId: req.user.id, fromName: req.user.name,
+      title, area: AREAS.includes(b.area) ? b.area : 'Other', severity: ['low', 'normal', 'high', 'critical'].includes(b.severity) ? b.severity : 'normal', status: 'open',
+      system: b.includeSystem ? { build: BUILD, storage: db.mode, email: mailer.configured, video: VIDEO.provider || 'webrtc', browser: str(b.browser, 160), page: str(b.page, 80) } : null,
+      errorRef: err ? err.id : null, messages: [{ at: Date.now(), by: req.user.id, byName: req.user.name, text: text + (str(b.steps, 2000) ? '\n\nSteps to reproduce:\n' + str(b.steps, 2000) : '') }],
+      unreadOwner: true, unreadIT: false, createdAt: Date.now(), updatedAt: Date.now() });
+    audit(req.user, 'Reported a problem to the platform owner', t.number + ' ' + title);
+    owners().forEach(id => tell(id, { title: (t.severity === 'critical' ? 'Critical problem reported: ' : 'Problem reported: ') + title, body: req.hospital.name + ', ' + req.user.name, link: 'support',
+      mail: { subject: 'Telecare problem report ' + t.number + (t.severity === 'critical' ? ' (critical)' : ''), lines: [req.user.name + ' (IT support, ' + req.hospital.name + ') reported a problem: ' + title + '.', 'Sign in to the owner console to read and reply.'] } }));
+    res.json({ ticket: ticketView(t, req.user) });
+  });
+  app.post('/api/hospital/it/tickets/:id/reply', ...IT, (req, res) => {
+    const t = db.get('tickets', req.params.id), text = str((req.body || {}).text, 4000);
+    if (!t || t.hospitalId !== req.hospital.id) return deny(req, res, 'ticket');
+    if (!text) return res.status(400).json({ error: 'Write a reply' });
+    t.messages.push({ at: Date.now(), by: req.user.id, byName: req.user.name, text }); t.updatedAt = Date.now(); t.unreadOwner = true; t.unreadIT = false; if (t.status === 'resolved') t.status = 'open'; db.save();
+    owners().forEach(id => tell(id, { title: 'New reply on ' + t.number + ': ' + t.title, link: 'support', mail: false }));
+    res.json({ ticket: ticketView(t, req.user) });
+  });
+  app.post('/api/hospital/it/tickets/:id/read', ...IT, (req, res) => { const t = db.get('tickets', req.params.id); if (t && t.hospitalId === req.hospital.id) { t.unreadIT = false; db.save(); } res.json({ ok: true }); });
+  /* the platform owner's side */
+  app.get('/api/owner/support', auth, only('owner'), (req, res) => {
+    res.json({ tickets: db.all('tickets').slice().sort((a, b) => (a.status === 'resolved') - (b.status === 'resolved') || b.updatedAt - a.updatedAt).map(t => ticketView(t, req.user)),
+      errors: db.all('errors').filter(e => e.at > Date.now() - 7 * DAY).slice(-150).reverse().map(errView) });
+  });
+  app.post('/api/owner/support/:id', auth, only('owner'), (req, res) => {
+    const t = db.get('tickets', req.params.id), b = req.body || {}; if (!t) return res.status(404).json({ error: 'Not found' });
+    const text = str(b.text, 4000);
+    if (text) { t.messages.push({ at: Date.now(), by: req.user.id, byName: req.user.name, owner: true, text }); t.unreadIT = true; }
+    if (['open', 'in_progress', 'resolved'].includes(b.status)) t.status = b.status;
+    t.unreadOwner = false; t.updatedAt = Date.now(); db.save();
+    if (text || b.status) {
+      tell(t.fromId, { title: (text ? 'The platform owner replied to ' : 'Status update on ') + t.number + (b.status === 'resolved' ? ' (resolved)' : ''), link: 'support',
+        mail: { subject: 'Update on your problem report ' + t.number, lines: ['The Telecare Grenada platform owner updated your problem report: ' + t.title + '.', 'Sign in to read it.'] } });
+      audit(req.user, 'Updated problem report', t.number + (b.status ? ' (' + b.status + ')' : ''));
+    }
+    res.json({ ticket: ticketView(t, req.user) });
+  });
+
+  /* ======================================================================
      DEMO NETWORK (beta only: DEMO_DATA is not "false"). Runs once; later starts leave it alone.
      ====================================================================== */
   async function seed({ passHash }) {
@@ -382,7 +468,46 @@ module.exports = function hospital(x) {
     return h;
   }
 
-  return { roles: HOSP_ROLES, summary, notesFor, seed, hospitalOf, ROLE_LABEL };
+  /* v5.30 additions to the demo network (each step runs once; safe on every start): the government pharmacy and its
+     pharmacist, more specialists, the tests and scans each facility offers, and a few demo bookings */
+  const MORE_DOCTORS = [
+    ['ob', 'Dr. Alicia Mark', 'dr.mark', 'Obstetrics and Gynaecology', 'Consultant Obstetrician and Gynaecologist', 'gh'],
+    ['paed', 'Dr. Desmond Pascal', 'dr.pascal', 'Paediatrics', 'Consultant Paediatrician', 'gh'],
+    ['surg', 'Dr. Shirlene Roberts', 'dr.roberts', 'General Surgery', 'Consultant General Surgeon', 'gh'],
+    ['ortho', 'Dr. Andre Cox', 'dr.cox', 'Orthopaedics', 'Consultant Orthopaedic Surgeon', 'gh'],
+    ['cardio', 'Dr. Natalie Bartholomew', 'dr.bartholomew', 'Cardiology', 'Consultant Cardiologist', 'gh'],
+    ['im', 'Dr. Ravi Ramdhanie', 'dr.ramdhanie', 'Internal Medicine', 'Consultant Physician', 'pah'],
+    ['derm', 'Dr. Elena Modeste', 'dr.modeste', 'Dermatology', 'Dermatologist', 'melville'],
+    ['ent', 'Dr. Curtis Bain', 'dr.bain', 'Otolaryngology (Ear, Nose and Throat)', 'ENT Surgeon', 'gh'],
+    ['eye', 'Dr. Monique Lalsee', 'dr.lalsee', 'Ophthalmology', 'Consultant Ophthalmologist', 'gh'],
+    ['neph', 'Dr. Sonia Edwards', 'dr.edwards', 'Nephrology', 'Consultant Nephrologist (dialysis unit)', 'gh'],
+    ['rad', 'Dr. Terrence Buckmire', 'dr.buckmire', 'Radiology', 'Consultant Radiologist', 'gh'],
+    ['fm', 'Dr. Jerome Hypolite', 'dr.hypolite', 'Family Medicine', 'District Medical Officer', 'prh']
+  ];
+  async function upgrade({ passHash, PROC }) {
+    const h = db.find('practices', p => p.network === 'grenada-public');
+    if (!db.demo || !h) return;
+    const F = n => db.find('facilities', f => f.networkId === h.id && (n === 'gh' ? f.main : n === 'pah' ? /Princess Alice/.test(f.name) : n === 'prh' ? /Princess Royal/.test(f.name) : n === 'melville' ? /Melville/.test(f.name) : false)) || db.find('facilities', f => f.networkId === h.id && f.main);
+    const admin = db.get('users', h.ownerId), mail = n => n + '@ghn.telecare.gd';
+    const person = (role, o) => db.insert('users', { id: db.id('u'), role, practiceId: h.id, status: 'active', demoAccount: true, emailNotifications: false, passHash, createdAt: Date.now() - 20 * DAY, createdBy: admin && admin.id, ...o });
+    let added = 0;
+    ensureGovPharmacy(h);
+    if (!db.userByEmail(mail('pharmacy'))) { person('pharmacist', { name: 'Natasha Alexis', email: mail('pharmacy'), title: 'Senior Pharmacist', facilityId: F('gh').id, ...pharmacistFields(h) }); added++; }
+    const docs = { ed: db.userByEmail(mail('dr.baptiste')) };
+    for (const [key, name, em, spec, title, at] of MORE_DOCTORS) {
+      let d = db.userByEmail(mail(em));
+      if (!d) { d = person('clinician', { name, email: mail(em), title, credentials: 'MBBS', specialty: spec, licenceNumber: 'GMDC-DEMO-' + (300 + added), facilityId: F(at).id }); added++;
+        if (key !== 'rad') { try { SAMPLE.forDoctor(d); } catch (e) { console.error('hospital sample data:', e.message); } } }
+      docs[key] = d;
+    }
+    db.filter('facilities', f => f.networkId === h.id && !Array.isArray(f.offers)).forEach(f => { f.offers = PROC.defaultOffers(f); });
+    PROC.demoBookings(h, docs);
+    try { if (await PROC.demoScans(h, docs)) console.log('  Demo scan images added to 5 completed tests.'); } catch (e) { console.error('demo scans:', e.message); }
+    db.save();
+    if (added) console.log('  Demo hospital network: added ' + added + ' accounts (specialists and the government pharmacy).');
+  }
+
+  return { roles: HOSP_ROLES, summary, notesFor, seed, upgrade, hospitalOf, ROLE_LABEL, recordError };
 };
 module.exports.HOSP_ROLES = HOSP_ROLES;
 module.exports.NETWORK = NETWORK;

@@ -40,14 +40,15 @@ const PROFILES = [
 ];
 const SAMPLE_PEOPLE = [
   ['Keisha Mitchell', 'F', '1988-03-14', 'Sagicor Life'], ['Andre Charles', 'M', '1975-09-02', 'Self-pay'], ['Patrice Francis', 'F', '1996-11-21', 'Guardian General'],
-  ['Damian Joseph', 'M', '1969-06-30', 'Beacon Insurance'], ['Shelly-Ann Noel', 'F', '1982-01-09', 'Sagicor Life'], ['Kerwin Alexander', 'M', '2001-07-17', 'Self-pay']
+  ['Damian Joseph', 'M', '1969-06-30', 'Beacon Insurance'], ['Shelly-Ann Noel', 'F', '1982-01-09', 'Sagicor Life'], ['Kerwin Alexander', 'M', '2001-07-17', 'Self-pay'],
+  ['Tamara Lewis', 'F', '1991-04-03', 'Self-pay'], ['Ronald Phillip', 'M', '1958-12-11', 'Beacon Insurance'], ['Nicole Bascombe', 'F', '1984-08-25', 'Sagicor Life'], ['Jason Ventour', 'M', '1993-02-14', 'Self-pay'], ['Gemma Antoine', 'F', '1947-05-30', 'Self-pay'], ['Curtis Thomas', 'M', '1979-10-08', 'Guardian General'], ['Alisha Mc Leish', 'F', '1999-06-19', 'Self-pay'], ['Dexter Noel', 'M', '1966-03-27', 'Sagicor Life'], ['Marissa Duncan', 'F', '1987-11-02', 'Beacon Insurance'], ['Kendall Pierre', 'M', '2004-01-15', 'Self-pay'], ['Rosanna Fleary', 'F', '1972-09-09', 'Guardian General'], ['Vincent Charles', 'M', '1951-07-21', 'Self-pay'], ['Sherryann Isaac', 'F', '1994-12-30', 'Sagicor Life'], ['Lennox Frank', 'M', '1961-02-06', 'Beacon Insurance'], ['Judith Modeste', 'F', '1956-08-13', 'Self-pay'], ['Akeem Hood', 'M', '1998-05-24', 'Self-pay'], ['Celia Gittens', 'F', '1977-03-18', 'Guardian General'], ['Brandon St. Bernard', 'M', '1990-10-29', 'Sagicor Life'], ['Petra La Grenade', 'F', '1983-06-07', 'Self-pay'], ['Ian Mark', 'M', '1970-01-22', 'Beacon Insurance'], ['Danielle Andall', 'F', '2002-09-16', 'Self-pay'], ['Rawle Cox', 'M', '1964-04-11', 'Guardian General'], ['Anika Belfon', 'F', '1995-07-05', 'Sagicor Life'], ['Glenroy Mitchell', 'M', '1953-11-28', 'Self-pay']
 ];
 const COMPLAINTS = [['Follow-up on blood pressure', 'Refill / other'], ['Headaches for a week', 'Head'], ['Rash on the arm', 'Skin'], ['Back pain after lifting', 'Pain'], ['Cough and cold symptoms', 'Chest / breathing'], ['Medication review', 'Refill / other']];
 
 module.exports = function makeSample(db) {
   const enabled = process.env.SAMPLE_DATA !== 'false';
   const insurerOk = i => REF.INSURERS.includes(i) ? i : 'Self-pay';
-  const pharmacies = () => { const n = db.filter('pharmacies', p => p.status === 'approved').map(p => p.name); return n.length ? n : REF.PHARMACIES; };
+  const pharmacies = () => { const n = db.filter('pharmacies', p => p.status === 'approved' && !p.government).map(p => p.name); return n.length ? n : REF.PHARMACIES; };
   const anyDoctor = () => db.find('users', u => u.role === 'clinician' && u.status === 'active' && !u.disabled);
   let invN = () => 'INV-' + (1040 + db.all('invoices').length + 1);
 

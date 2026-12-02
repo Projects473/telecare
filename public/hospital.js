@@ -8,35 +8,43 @@ IC.wrench = '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4
 IC.pulse = '<path d="M3 12h4l3-7 4 14 3-7h4"/>';
 IC.server = '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>';
 
-const HV = {}, NV = {}, IV = {};
-window.ROLE_VIEWS = { hospadmin: HV, nurse: NV, itstaff: IV };
-window.ROLE_LABEL = { hospadmin: 'Hospital admin', nurse: 'Nursing', itstaff: 'IT support' };
+const HV = {}, NV = {}, IV = {}, KV = {};   // KV: admissions staff at a hospital (bookings only)
+window.ROLE_KEY = u => u.role === 'admin' && u.orgKind === 'hospital' ? 'hdesk' : u.role === 'pharmacist' && u.orgKind === 'government' ? 'gpharm' : u.role;
+window.ROLE_VIEWS = { hospadmin: HV, nurse: NV, itstaff: IV, hdesk: KV };
+window.ROLE_LABEL = { hospadmin: 'Hospital admin', nurse: 'Nursing', itstaff: 'IT support', hdesk: 'Admissions', gpharm: 'Govt pharmacy' };
 window.ROLE_FOOT = {
   hospadmin: u => `<b>${esc(u.name)}</b><br>${esc(u.title || 'Hospital administrator')} · ${esc(u.orgName || '')}<br><span class="faint">You manage facilities and staff. Patient records stay with the care team.</span>`,
-  nurse: u => `<b>${esc(u.name)}${u.credentials ? ', ' + esc(u.credentials) : ''}</b><br>${esc(u.title || 'Nurse')}${u.facilityName ? ' · ' + esc(u.facilityName) : ''}<br><span class="faint">Nursing chart only. Doctor notes, documents and billing are restricted.</span>`,
+  nurse: u => `<b>${esc(u.name)}${u.credentials ? ', ' + esc(u.credentials) : ''}</b><br>${esc(u.title || 'Nurse')}${u.facilityName ? ' · ' + esc(u.facilityName) : ''}<br><span class="faint">You read the full medical record. Billing is not shown.</span>`,
+  gpharm: u => `<b>${esc(u.name)}, ${esc(u.credentials || 'RPh')}</b><br>${esc(u.pharmacy || '')}<br><span class="faint">You receive this hospital's prescriptions and can read those patients' medical records.</span>`,
+  hdesk: u => `<b>${esc(u.name)}</b><br>${esc(u.title || 'Admissions')} · ${esc(u.orgName || '')}<br><span class="faint">Bookings only: appointments, tests and scans. No medical records or billing.</span>`,
   itstaff: u => `<b>${esc(u.name)}</b><br>${esc(u.title || 'IT support')} · ${esc(u.orgName || '')}<br><span class="faint">System and account support. You never see patient information.</span>`
 };
 const ACCOUNT_NAV = [{ g: 'Account' }, { r: 'notifications', l: 'Notifications', i: 'bell', b: 'unreadNotifications' }, { r: 'profile', l: 'Profile', i: 'user' }, { r: 'security', l: 'Security', i: 'shield' }];
 NAV.hospadmin = [{ g: 'Hospital' }, { r: 'dashboard', l: 'Overview', i: 'grid' }, { r: 'facilities', l: 'Network', i: 'building' }, { r: 'staff', l: 'Staff', i: 'users' },
   { r: 'activity', l: 'Staff activity', i: 'clock' }, ...ACCOUNT_NAV];
-NAV.nurse = [{ g: 'Nursing' }, { r: 'dashboard', l: 'Today', i: 'cal', b: 'toCheckIn' }, { r: 'patients', l: 'Patients', i: 'users' }, ...ACCOUNT_NAV];
+NAV.nurse = [{ g: 'Nursing' }, { r: 'dashboard', l: 'Today', i: 'cal', b: 'toCheckIn' }, { r: 'patients', l: 'Patients', i: 'users' }, { r: 'procedures', l: 'Tests & scans', i: 'scan' }, ...ACCOUNT_NAV];
+NAV.hdesk = [{ g: 'Admissions' }, { r: 'dashboard', l: 'Today', i: 'grid' }, { r: 'schedule', l: 'Appointments', i: 'cal', b: 'toCheckIn' }, { r: 'procedures', l: 'Tests & scans', i: 'scan' }, { r: 'patients', l: 'Patients', i: 'users' }, ...ACCOUNT_NAV];
 NAV.itstaff = [{ g: 'IT support' }, { r: 'dashboard', l: 'System status', i: 'server', b: 'systemAlerts' }, { r: 'accounts', l: 'Staff accounts', i: 'users', b: 'locked' },
-  { r: 'signins', l: 'Sign-in log', i: 'shield' }, { r: 'systems', l: 'Connected systems', i: 'link' }, ...ACCOUNT_NAV];
+  { r: 'signins', l: 'Sign-in log', i: 'shield' }, { r: 'systems', l: 'Connected systems', i: 'link' }, { r: 'support', l: 'Report a problem', i: 'bug', b: 'ticketReplies' }, ...ACCOUNT_NAV];
 TABS.hospadmin = ['dashboard', 'facilities', 'staff', 'activity'];
 TABS.nurse = ['dashboard', 'patients', 'notifications'];
-TABS.itstaff = ['dashboard', 'accounts', 'signins'];
+TABS.itstaff = ['dashboard', 'accounts', 'support'];
+TABS.hdesk = ['dashboard', 'schedule', 'procedures', 'patients'];
+NAV.gpharm = NAV.pharmacist; TABS.gpharm = TABS.pharmacist;
+window.ROLE_VIEWS.gpharm = RV;
+TABS.nurse = ['dashboard', 'patients', 'procedures'];
 ['facilities', 'staff', 'accounts', 'signins', 'systems', 'patient'].forEach(r => LIVE.add(r));
-[HV, NV, IV].forEach(V => { V.notifications = notificationsPage; V.profile = staffProfilePage; V.security = securityPage; });
+[HV, NV, IV, KV].forEach(V => { V.notifications = notificationsPage; V.profile = staffProfilePage; V.security = securityPage; });
 
 /* small pieces */
 const kpiH = (l, n, s, icon, href, tone) => h(`<a class="card kpi${tone ? ' ' + tone : ''}" href="${href}" style="text-decoration:none;color:inherit"><div class="l">${ic(icon, 15)}${esc(l)}</div><div class="n tnum">${esc(String(n))}</div><div class="s">${esc(s)}</div></a>`);
 const tableCard = (heads, rowsHtml, empty) => h(`<div class="card"><div class="table-wrap"><table class="t"><thead><tr>${heads.map(x => `<th>${esc(x)}</th>`).join('')}</tr></thead><tbody>${rowsHtml || `<tr><td colspan="${heads.length}" class="muted">${esc(empty || 'Nothing yet')}</td></tr>`}</tbody></table></div></div>`);
-const ROLE_PILL = { hospadmin: 'accent', clinician: 'info', nurse: 'good', admin: 'neutral', itstaff: 'warn' };
+const ROLE_PILL = { hospadmin: 'accent', clinician: 'info', nurse: 'good', pharmacist: 'good', admin: 'neutral', itstaff: 'warn' };
 const rolePill = u => `<span class="pill ${ROLE_PILL[u.role] || 'neutral'}">${esc(u.roleLabel)}</span>`;
 const lastSeen = t => t ? rel(t) : '<span class="faint">Never</span>';
 function linkDialog(title, x, who) {
   const box = h(`<div><p class="muted" style="margin-bottom:10px">${x.emailed ? 'The link was emailed. You can also send it yourself:' : 'Send this one-time link to <b>' + esc(who) + '</b> (it was not emailed):'}</p>
-    <div class="linkrow row" style="gap:8px"><input readonly value="${esc(x.link)}" aria-label="One-time link" style="flex:1;min-width:0"></div><p class="small faint" style="margin-top:8px">It works once. Treat it like a password.</p></div>`);
+    <div class="linkrow row" style="gap:8px"><input type="text" readonly value="${esc(x.link)}" aria-label="One-time link" style="flex:1;min-width:0"></div><p class="small faint" style="margin-top:8px">It works once. Treat it like a password.</p></div>`);
   box.querySelector('.linkrow').append(btn('Copy', 'btn-ghost btn-sm', async () => { try { await navigator.clipboard.writeText(x.link); toast('Link copied'); } catch { box.querySelector('input').select(); toast('Press Ctrl+C (or Cmd+C) to copy'); } }));
   modal({ title, body: box, actions: [{ label: 'Done', kind: 'btn-primary' }] });
 }
@@ -64,14 +72,14 @@ HV.dashboard = async () => {
 
 HV.facilities = async tab => {
   tab = ['hospitals', 'centres', 'partners'].includes(tab) ? tab : 'hospitals';
-  const { facilities, parishes } = await api('/hospital/facilities');
+  const { facilities, parishes, services } = await api('/hospital/facilities'); FAC_SERVICES = services;
   const by = k => facilities.filter(f => f.kind === k);
   const tabs = h(`<div class="tabs">${[['hospitals', 'Hospitals', by('hospital').length], ['centres', 'Health centres & stations', by('health_centre').length + by('medical_station').length], ['partners', 'Partners', by('partner').length]]
     .map(([k, l, n]) => `<button class="${k === tab ? 'on' : ''}" data-k="${k}">${l} (${n})</button>`).join('')}</div>`);
   tabs.querySelectorAll('button').forEach(b => b.onclick = () => go('facilities/' + b.dataset.k));
   const row = f => {
     const r = h(`<div class="li"><span class="ico">${ic(f.kind === 'partner' ? 'link' : f.kind === 'medical_station' ? 'heart' : 'building')}</span><div class="main"><div class="t">${esc(f.name)} ${f.main ? '<span class="pill accent">Main</span>' : ''}${f.kind === 'partner' ? (f.linked ? ' <span class="pill good">Linked</span>' : ' <span class="pill neutral">Unlinked</span>') + ` <span class="pill neutral">${esc(f.ownership === 'public' ? 'Public' : 'Private')}</span>` : ''}</div>
-      <div class="sub">${esc([f.location, f.parish && f.location.indexOf(f.parish) < 0 ? f.parish : ''].filter(Boolean).join(' · '))}${f.phone ? ' · ' + esc(f.phone) : ''} · ${f.staff} staff</div>${f.services ? `<div class="sub faint">${esc(f.services)}</div>` : ''}</div><div class="wrapflex acts"></div></div>`);
+      <div class="sub">${esc([f.location, f.parish && f.location.indexOf(f.parish) < 0 ? f.parish : ''].filter(Boolean).join(' · '))}${f.phone ? ' · ' + esc(f.phone) : ''} · ${f.staff} staff${f.offers && f.offers.length ? ' · books ' + f.offers.length + ' test' + (f.offers.length === 1 ? '' : 's') + ' and treatments' : ''}</div>${f.services ? `<div class="sub faint">${esc(f.services)}</div>` : ''}</div><div class="wrapflex acts"></div></div>`);
     const acts = r.querySelector('.acts');
     acts.append(btn('Edit', 'btn-ghost btn-sm', () => editFacility(f, parishes)));
     if (f.kind === 'partner') acts.append(btn(f.linked ? 'Unlink' : 'Link', f.linked ? 'btn-danger-ghost btn-sm' : 'btn-primary btn-sm', async () => {
@@ -98,30 +106,31 @@ HV.facilities = async tab => {
   }
   return w;
 };
-function facilityForm(f, parishes, partner) {
-  return h(`<div>${partner ? `<div class="field"><label for="fc_n">Name</label><input id="fc_n" maxlength="120" value="${esc(f.name || '')}" placeholder="e.g. St. George's Medical Centre"></div>
+function facilityForm(f, parishes, partner, services) {
+  return h(`<div>${partner ? `<div class="field"><label for="fc_n">Name</label><input type="text" id="fc_n" maxlength="120" value="${esc(f.name || '')}" placeholder="e.g. St. George's Medical Centre"></div>
     <div class="frow"><div class="field" style="margin:0"><label for="fc_p">Parish</label><select id="fc_p"><option value="">Choose</option>${parishes.map(p => `<option ${p === f.parish ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></div>
     <div class="field" style="margin:0"><label for="fc_o">Ownership</label><select id="fc_o"><option value="private" ${f.ownership !== 'public' ? 'selected' : ''}>Private</option><option value="public" ${f.ownership === 'public' ? 'selected' : ''}>Public</option></select></div></div>` : ''}
-    <div class="field"><label for="fc_l">Location</label><input id="fc_l" maxlength="120" value="${esc(f.location || '')}"></div>
-    <div class="field"><label for="fc_ph">Phone</label><input id="fc_ph" maxlength="40" value="${esc(f.phone || '')}" placeholder="(473) "></div>
+    <div class="field"><label for="fc_l">Location</label><input type="text" id="fc_l" maxlength="120" value="${esc(f.location || '')}"></div>
+    <div class="field"><label for="fc_ph">Phone</label><input type="text" id="fc_ph" maxlength="40" value="${esc(f.phone || '')}" placeholder="(473) "></div>
     <div class="field"><label for="fc_s">Services</label><textarea id="fc_s" rows="2" maxlength="400">${esc(f.services || '')}</textarea></div>
-    <div class="field"><label for="fc_no">Notes for staff</label><textarea id="fc_no" rows="2" maxlength="600">${esc(f.notes || '')}</textarea></div><div class="formerr"></div></div>`);
+    <div class="field"><label for="fc_no">Notes for staff</label><textarea id="fc_no" rows="2" maxlength="600">${esc(f.notes || '')}</textarea></div>
+    ${!partner && services ? `<div class="field"><label>Tests and treatments booked here</label><div class="wrapflex" style="gap:4px 14px">${services.map(x => `<label class="check" style="margin:0"><input type="checkbox" class="fc_of" value="${x.code}" ${(f.offers || []).includes(x.code) ? 'checked' : ''}> ${esc(x.name)}</label>`).join('')}</div><p class="small muted" style="margin-top:6px">Doctors and patients can only book what a facility offers. The demo starts with suggested services: tick what each facility really has.</p></div>` : ''}<div class="formerr"></div></div>`);
 }
-const facilityBody = (b, partner) => ({ ...(partner ? { name: val(b, '#fc_n'), parish: val(b, '#fc_p'), ownership: val(b, '#fc_o') } : {}), location: val(b, '#fc_l'), phone: val(b, '#fc_ph'), services: val(b, '#fc_s'), notes: val(b, '#fc_no') });
+const facilityBody = (b, partner) => ({ ...(partner ? { name: val(b, '#fc_n'), parish: val(b, '#fc_p'), ownership: val(b, '#fc_o') } : { offers: [...b.querySelectorAll('.fc_of:checked')].map(i => i.value) }), location: val(b, '#fc_l'), phone: val(b, '#fc_ph'), services: val(b, '#fc_s'), notes: val(b, '#fc_no') });
 function addPartner(parishes) {
   modal({ title: 'Add partner facility', body: facilityForm({}, parishes, true), actions: [{ label: 'Cancel' }, { label: 'Add and link', kind: 'btn-primary', onClick: async b => {
     try { await api('/hospital/facilities', { body: facilityBody(b, true) }); toast('Partner linked to your network'); render(); } catch (x) { errBox(b, x.message); return false; } } }] });
 }
 function editFacility(f, parishes) {
   const partner = f.kind === 'partner';
-  modal({ title: f.name, body: facilityForm(f, parishes, partner), actions: [{ label: 'Cancel' }, { label: 'Save', kind: 'btn-primary', onClick: async b => {
+  modal({ title: f.name, body: facilityForm(f, parishes, partner, FAC_SERVICES), actions: [{ label: 'Cancel' }, { label: 'Save', kind: 'btn-primary', onClick: async b => {
     try { await api('/hospital/facilities/' + f.id, { method: 'PATCH', body: facilityBody(b, partner) }); toast('Saved'); render(); } catch (x) { errBox(b, x.message); return false; } } }] });
 }
 
-let STAFF_META = null;
+let STAFF_META = null, FAC_SERVICES = null;
 HV.staff = async role => {
   const D0 = await api('/hospital/staff'); STAFF_META = D0;
-  const roles = [['all', 'Everyone'], ['clinician', 'Doctors'], ['nurse', 'Nurses'], ['admin', 'Admissions'], ['itstaff', 'IT'], ['hospadmin', 'Administrators']];
+  const roles = [['all', 'Everyone'], ['clinician', 'Doctors'], ['nurse', 'Nurses'], ['pharmacist', 'Pharmacy'], ['admin', 'Admissions'], ['itstaff', 'IT'], ['hospadmin', 'Administrators']];
   role = roles.some(r => r[0] === role) ? role : 'all';
   const list = D0.staff.filter(u => role === 'all' || u.role === role);
   const tabs = h(`<div class="tabs">${roles.map(([k, l]) => `<button class="${k === role ? 'on' : ''}" data-k="${k}">${l} (${k === 'all' ? D0.staff.length : D0.staff.filter(u => u.role === k).length})</button>`).join('')}</div>`);
@@ -146,20 +155,21 @@ HV.staff = async role => {
     tb.append(r);
   });
   if (!list.length) tb.append(h('<tr><td colspan="5" class="muted">No staff in this group yet.</td></tr>'));
-  return wrap(pageHead('Hospital staff', 'Staff', 'Add doctors, nurses, admissions staff and IT support. Each role sees only what it needs: nurses get a nursing chart, admissions get scheduling and billing, IT gets system tools and never patient data.',
+  return wrap(pageHead('Hospital staff', 'Staff', 'Add doctors, nurses, pharmacists, admissions staff and IT support. Each role sees only what it needs: doctors, nurses and pharmacists read the medical record, admissions only book, and IT gets system tools and never patient data.',
     [btn('Add staff', 'btn-primary', () => addStaffDialog(), 'plus')]), tabs, t);
 };
 function staffForm(u, M) {
   const doc = u.role === 'clinician';
-  const b = h(`<div>${u.id ? '' : `<div class="frow"><div class="field" style="margin:0"><label for="st_n">Full name</label><input id="st_n" maxlength="120"></div><div class="field" style="margin:0"><label for="st_e">Work email</label><input id="st_e" type="email" maxlength="200"></div></div>`}
+  const b = h(`<div>${u.id ? '' : `<div class="frow"><div class="field" style="margin:0"><label for="st_n">Full name</label><input type="text" id="st_n" maxlength="120"></div><div class="field" style="margin:0"><label for="st_e">Work email</label><input id="st_e" type="email" maxlength="200"></div></div>`}
     <div class="frow"><div class="field" style="margin:0"><label for="st_r">Role</label><select id="st_r">${M.roles.map(r => `<option value="${r.id}" ${r.id === (u.role || 'nurse') ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}</select></div>
     <div class="field" style="margin:0"><label for="st_f">Works at</label><select id="st_f">${M.facilities.map(f => `<option value="${f.id}" ${f.id === u.facilityId ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div></div>
-    <div class="field"><label for="st_t">Job title</label><input id="st_t" maxlength="80" value="${esc(u.title || '')}" placeholder="e.g. Staff Nurse, Medical Officer, Records Clerk"></div>
-    <div class="docf" ${doc ? '' : 'hidden'}><div class="frow"><div class="field" style="margin:0"><label for="st_s">Specialty</label><input id="st_s" maxlength="80" value="${esc(u.specialty || '')}" placeholder="e.g. Internal Medicine"></div>
-      <div class="field" style="margin:0"><label for="st_l">Medical and Dental Council no.</label><input id="st_l" maxlength="40" value="${esc(u.licenceNumber || '')}"></div></div></div>
+    <div class="field"><label for="st_t">Job title</label><input type="text" id="st_t" maxlength="80" value="${esc(u.title || '')}" placeholder="e.g. Staff Nurse, Medical Officer, Records Clerk"></div>
+    <div class="docf" ${doc ? '' : 'hidden'}><div class="frow"><div class="field" style="margin:0"><label for="st_s">Specialty</label><input type="text" id="st_s" maxlength="80" list="st_specs" value="${esc(u.specialty || '')}" placeholder="Choose or type"><datalist id="st_specs">${(M.specialties || []).map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
+      <div class="field" style="margin:0"><label for="st_l">Medical and Dental Council no.</label><input type="text" id="st_l" maxlength="40" value="${esc(u.licenceNumber || '')}"></div></div></div>
     <p class="small muted rolehelp" style="margin-top:10px"></p><div class="formerr"></div></div>`);
   const help = { clinician: 'Doctors get the full clinical workspace for patients under their care.', nurse: 'Nurses see today\'s schedule, check patients in, and use a nursing chart: allergies, problems, medicines, vitals and nursing notes. No doctor notes, documents or billing.',
-    admin: 'Admissions & records: scheduling, registration and billing. No clinical records.', itstaff: 'IT support: system status and help with staff accounts. No patient information at all.' };
+    pharmacist: 'Pharmacist at ' + (M.pharmacy || 'the government pharmacy') + '. Receives every prescription from this hospital\'s doctors, and can read those patients\' records.',
+    admin: 'Admissions: books appointments, tests and scans, and registers patients. No medical records or billing.', itstaff: 'IT support: system status and help with staff accounts. No patient information at all.' };
   const sync = () => { const r = val(b, '#st_r'); b.querySelector('.docf').hidden = r !== 'clinician'; b.querySelector('.rolehelp').textContent = help[r] || ''; };
   b.querySelector('#st_r').onchange = sync; sync();
   return b;
@@ -225,7 +235,7 @@ NV.patient = async pid => {
     <div class="facts"><span><b>${esc(p.mrn || '-')}</b> MRN</span><span><b>${p.dob ? fmtDate(p.dob) : '-'}</b>${p.age != null ? ' (' + p.age + ' y' + (p.sex ? ' · ' + esc(p.sex) : '') + ')' : ''}</span><span>Blood type <b>${esc(p.bloodType || 'not recorded')}</b></span><span>Doctor <b>${esc(p.primaryDoctor || '-')}</b></span>${p.phone ? `<span>${esc(p.phone)}</span>` : ''}</div>
     <div class="wrapflex" style="align-items:center;margin-top:8px">${C.allergies.length ? C.allergies.map(a => `<span class="chip allergy">${ic('alert', 13)}${esc(a.name)}${a.reaction ? ': ' + esc(a.reaction) : ''}</span>`).join('') : '<span class="pill good">No known allergies</span>'}</div></div><div class="actions wrapflex"></div></div>`);
   banner.querySelector('.avatar').replaceWith(avatarEl({ name: p.name, avatar: p.avatar }, 'lg'));
-  banner.querySelector('.actions').append(btn('Record vitals', 'btn-primary btn-sm', () => nurseVitalsDialog(p.id, p.name), 'pulse'), btn('Nursing note', 'btn-ghost btn-sm', () => nurseNoteDialog(p.id), 'plus'));
+  banner.querySelector('.actions').append(btn('Record vitals', 'btn-primary btn-sm', () => nurseVitalsDialog(p.id, p.name), 'pulse'), btn('Nursing note', 'btn-ghost btn-sm', () => nurseNoteDialog(p.id), 'plus'), btn('Full medical record', 'btn-ghost btn-sm', () => go('files/' + p.id), 'folder'));
   const li = (items, empty) => items.length ? `<div class="list">${items.join('')}</div>` : `<div class="muted small">${empty}</div>`;
   const tag = x => x.reported ? ' <span class="pill neutral">Reported by patient</span>' : '';
   const g = h('<div class="grid g2" style="margin-top:16px"></div>');
@@ -243,10 +253,10 @@ NV.patient = async pid => {
   notes.style.gridColumn = '1 / -1';
   visits.style.gridColumn = '1 / -1';
   g.append(vit, notes, visits);
-  return wrap(pageHead('Nursing chart', p.name, 'Doctor notes, documents, prescriptions and billing are not part of the nursing chart.', [btn('All patients', 'btn-ghost', () => go('patients'), 'back')]), banner, g);
+  return wrap(pageHead('Nursing chart', p.name, 'Vitals, nursing notes and what you need at the bedside. Open the full medical record for doctors\' notes, results, prescriptions and documents, or to download the PDF.', [btn('All patients', 'btn-ghost', () => go('patients'), 'back')]), banner, g);
 };
 function nurseVitalsDialog(pid, name) {
-  const f = (id, l, ph) => `<div class="field" style="margin:0"><label for="${id}">${l}</label><input id="${id}" inputmode="decimal" placeholder="${ph}"></div>`;
+  const f = (id, l, ph) => `<div class="field" style="margin:0"><label for="${id}">${l}</label><input type="text" id="${id}" inputmode="decimal" placeholder="${ph}"></div>`;
   const b = h(`<div><p class="muted small" style="margin-bottom:10px">${esc(name || '')}. Fill in what you measured.</p>
     <div class="frow">${f('nv_sys', 'Blood pressure, top', '120')}${f('nv_dia', 'Blood pressure, bottom', '80')}</div>
     <div class="frow" style="margin-top:10px">${f('nv_hr', 'Pulse (per minute)', '72')}${f('nv_rr', 'Breathing (per minute)', '16')}</div>
@@ -321,4 +331,90 @@ IV.systems = async () => {
   const { systems } = await api('/hospital/it/systems');
   const rows = systems.map(s => `<tr><td><b>${esc(s.name)}</b><div class="small faint">${esc(s.organization)}</div></td><td>${s.status === 'active' ? '<span class="pill good">Active</span>' : `<span class="pill neutral">${esc(s.status)}</span>`}</td><td class="small">${s.importUrl ? esc(s.importUrl) : '-'}</td><td class="small">${s.lastUsedAt ? rel(s.lastUsedAt) : 'Never'}</td></tr>`).join('');
   return wrap(pageHead('IT support', 'Connected systems', 'Other health record systems linked to Telecare through HL7 FHIR. Read only: the platform owner adds and removes connections.'), tableCard(['System', 'Status', 'Address', 'Last used'], rows, 'No systems connected'));
+};
+
+/* ======================= v5.30: tests & scans, full record, admissions, problem reports ======================= */
+NV.procedures = tab => procWorklist(tab);
+NV.files = id => id ? patientFilePage(id) : (go('patients'), null);
+
+/* ---------- admissions (front desk at a hospital): bookings only ---------- */
+KV.schedule = p => AV.schedule(p);
+KV.patients = () => AV.patients();
+KV.procedures = tab => procWorklist(tab);
+KV.dashboard = async () => {
+  const [{ appointments }, { procedures }] = await Promise.all([api('/appointments'), api('/procedures')]);
+  const now = Date.now(), today = appointments.filter(a => sameDay(a.start, now) && a.status !== 'cancelled').sort((a, b) => a.start - b.start);
+  const req = procedures.filter(x => x.status === 'requested'), pxToday = procedures.filter(x => ['scheduled', 'arrived', 'done'].includes(x.status) && sameDay(x.start, now));
+  const k = h('<div class="kpis"></div>');
+  k.append(kpiH('Appointments today', today.length, today.filter(a => a.status === 'scheduled').length + ' to check in', 'cal', '#/schedule'),
+    kpiH('Tests & scans today', pxToday.length, pxToday.filter(x => x.status === 'scheduled').length + ' not arrived yet', 'scan', '#/procedures/today'),
+    kpiH('Requests to book', req.length, req.filter(x => x.priority === 'urgent').length + ' urgent', 'clock', '#/procedures/requests', req.length ? 'attn' : ''));
+  const ap = card('Appointments today', h('<div class="list"></div>'), linkAct('Scheduling board', '#/schedule'));
+  today.slice(0, 12).forEach(a => { const r = h(`<div class="li"><span class="ico">${ic('cal')}</span><div class="main"><div class="t">${fmtTime(a.start)} · ${esc(a.patient.name)} ${statusPill(a.status)}</div><div class="sub">${esc(a.clinician.name)} · ${esc(a.visitType || '')}</div></div><div class="wrapflex acts"></div></div>`); adminApptActions(a, r.querySelector('.acts'), true); ap.querySelector('.list').append(r); });
+  if (!today.length) ap.querySelector('.list').append(emptyState('No appointments today'));
+  const rq = card('Requests to book', h('<div class="list"></div>'), linkAct('All tests & scans', '#/procedures/requests'));
+  req.slice(0, 8).forEach(x => rq.querySelector('.list').append(procRow(x, { hospital: true })));
+  if (!req.length) rq.querySelector('.list').append(emptyState('Nothing waiting', 'Doctors\' orders for X-rays, scans, dialysis and more appear here.'));
+  const g = h('<div class="grid g-main" style="margin-top:16px"><div class="stack"></div><div class="stack"></div></div>');
+  g.children[0].append(ap); g.children[1].append(rq);
+  return wrap(pageHead(longDate(now), greeting() + ', ' + S.user.name.split(' ')[0], 'Book and check in appointments, tests and scans. Medical records and billing are not part of admissions.',
+    [btn('Book appointment', 'btn-primary', () => bookDialog({}), 'cal'), btn('Book test or scan', 'btn-ghost', async () => { const { patients } = await api('/patients'); procedureDialog({ patients, book: true }); }, 'scan')]), k, g);
+};
+KV.patient = async pid => {
+  const [{ patient: p }, { appointments }, { procedures }] = await Promise.all([api('/patients/' + pid), api('/appointments'), api('/procedures?patientId=' + pid)]);
+  const appts = appointments.filter(a => a.patientId === pid).sort((a, b) => b.start - a.start);
+  const banner = h(`<div class="card banner"><span class="avatar lg">${esc(initials(p.name))}</span><div style="flex:1;min-width:220px"><h2>${esc(p.name)}</h2>
+    <div class="facts"><span><b>${esc(p.mrn || '-')}</b> MRN</span><span><b>${p.dob ? fmtDate(p.dob) : '-'}</b></span><span>${esc(p.phone || '')}</span><span>${esc(p.address || '')}</span></div></div><div class="actions wrapflex"></div></div>`);
+  banner.querySelector('.actions').append(btn('Book appointment', 'btn-primary btn-sm', () => bookDialog({ patientId: p.id }), 'cal'), btn('Book test or scan', 'btn-ghost btn-sm', () => procedureDialog({ patient: p, book: true }), 'scan'));
+  const f = h(`<form class="card card-pad"><h3 style="margin-bottom:12px">Contact details</h3><div class="frow"><div class="field" style="margin:0"><label for="kp_ph">Mobile</label><input id="kp_ph" type="tel" value="${esc(p.phone || '')}"></div>
+    <div class="field" style="margin:0"><label for="kp_ad">Address</label><input type="text" id="kp_ad" value="${esc(p.address || '')}"></div></div><div style="margin-top:12px"><button class="btn btn-primary btn-sm" type="submit">Save</button></div></form>`);
+  f.onsubmit = async e => { e.preventDefault(); try { await api('/patients/' + pid, { method: 'PATCH', body: { phone: val(f, '#kp_ph'), address: val(f, '#kp_ad') } }); toast('Saved'); } catch (x) { toast(x.message, true); } };
+  const ac = card('Appointments', h('<div class="list"></div>'));
+  appts.slice(0, 10).forEach(a => { const r = h(`<div class="li"><div class="main"><div class="t">${fmtDT(a.start)} ${statusPill(a.status)}</div><div class="sub">${esc(a.clinician.name)} · ${esc(a.visitType || '')}</div></div><div class="wrapflex acts"></div></div>`); adminApptActions(a, r.querySelector('.acts')); ac.querySelector('.list').append(r); });
+  if (!appts.length) ac.querySelector('.list').append(emptyState('No appointments'));
+  const pc = card('Tests & scans', h('<div class="list"></div>'));
+  procedures.slice().reverse().forEach(x => pc.querySelector('.list').append(procRow(x, { hospital: true, showPatient: false })));
+  if (!procedures.length) pc.querySelector('.list').append(emptyState('None booked'));
+  const g = h('<div class="grid g2" style="margin-top:16px"></div>'); g.append(ac, pc);
+  return wrap(pageHead('Admissions', p.name, 'Bookings and contact details only.', [btn('All patients', 'btn-ghost', () => go('patients'), 'back')]), banner, g, h('<div style="height:16px"></div>'), f);
+};
+
+/* ---------- IT: report a problem to the platform owner ---------- */
+function reportProblemDialog(pre = {}, areas) {
+  const sev = [['low', 'Low: an annoyance'], ['normal', 'Normal: something is not working'], ['high', 'High: staff cannot do their work'], ['critical', 'Critical: patients are affected or the system is down']];
+  const body = h(`<div><div class="field" style="margin-top:0"><label for="rp_t">Title</label><input type="text" id="rp_t" maxlength="140" value="${esc(pre.title || '')}" placeholder="e.g. Nurses cannot open the patient list"></div>
+    <div class="frow"><div class="field" style="margin:0"><label for="rp_a">Area</label><select id="rp_a">${(areas || ['Other']).map(a => `<option>${esc(a)}</option>`).join('')}</select></div>
+    <div class="field" style="margin:0"><label for="rp_s">How serious</label><select id="rp_s">${sev.map(([k, l]) => `<option value="${k}" ${k === (pre.severity || 'normal') ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
+    <div class="field"><label for="rp_d">What happened</label><textarea id="rp_d" rows="4" maxlength="4000" placeholder="What was the person trying to do, and what went wrong? Include any error message.">${esc(pre.description || '')}</textarea></div>
+    <div class="field"><label for="rp_st">Steps to make it happen again (optional)</label><textarea id="rp_st" rows="3" maxlength="2000" placeholder="1. Sign in as a nurse&#10;2. Open Patients&#10;3. …"></textarea></div>
+    <label class="check"><input type="checkbox" id="rp_sys" checked> Include version, browser and system details</label>
+    ${pre.error ? `<div class="callout crit small" style="margin-top:10px">${ic('bug', 15)}<div>Linked error: ${esc(pre.error.message)}</div></div>` : ''}
+    <p class="small muted" style="margin-top:10px">Do not include patient names or medical details. The platform owner is emailed and replies here.</p><div class="formerr"></div></div>`);
+  modal({ title: 'Report a problem', wide: true, body, actions: [{ label: 'Cancel' }, { label: 'Send to platform owner', kind: 'btn-primary', icon: 'send', onClick: async b => {
+    try { await api('/hospital/it/tickets', { body: { title: val(b, '#rp_t'), area: val(b, '#rp_a'), severity: val(b, '#rp_s'), description: val(b, '#rp_d'), steps: val(b, '#rp_st'), includeSystem: b.querySelector('#rp_sys').checked,
+      browser: navigator.userAgent, page: pre.page || '', errorId: pre.error ? pre.error.id : undefined } }); toast('Sent. You will be notified when the platform owner replies.'); go('support'); }
+    catch (e) { errBox(b, e.message); return false; } } }] });
+}
+IV.support = async () => {
+  const [{ tickets, areas }, { errors }] = await Promise.all([api('/hospital/it/tickets'), api('/hospital/it/errors')]);
+  const list = card('Your reports', h('<div class="list"></div>'));
+  tickets.forEach(t => {
+    const r = h(`<button class="li ${t.unread ? 'unread' : ''}"><span class="ico">${ic('bug')}</span><div class="main"><div class="t">${esc(t.number)} · ${esc(t.title)} ${tstPill(t.status)} ${sevPill(t.severity)}${t.unread ? ' <span class="pill accent">New reply</span>' : ''}</div><div class="sub">${esc(t.area)} · ${esc(t.from)} · updated ${rel(t.updatedAt)}</div></div>${ic('chev', 16)}</button>`);
+    r.onclick = () => {
+      if (t.unread) api('/hospital/it/tickets/' + t.id + '/read', { method: 'POST' }).then(refreshSummary).catch(() => {});
+      const body = h(`<div>${ticketThread(t)}<div class="field"><label for="tr_r">Add information</label><textarea id="tr_r" rows="3" maxlength="4000"></textarea></div></div>`);
+      modal({ title: t.number + ': ' + t.title, wide: true, body, actions: [{ label: 'Close' }, { label: 'Send', kind: 'btn-primary', icon: 'send', onClick: async b => { await api('/hospital/it/tickets/' + t.id + '/reply', { body: { text: val(b, '#tr_r') } }); toast('Sent'); render(); } }] });
+    };
+    list.querySelector('.list').append(r);
+  });
+  if (!tickets.length) list.querySelector('.list').append(emptyState('No reports yet', 'Report bugs, errors and anything not working. The platform owner gets an email and replies here.'));
+  const er = card('Errors the app recorded, last 7 days'); er.append(errTable(errors, e => reportProblemDialog({ title: 'Error: ' + e.message.slice(0, 100), description: 'The app recorded this error ' + (e.count > 1 ? e.count + ' times ' : '') + 'on ' + fmtDT(e.at) + ' (' + e.where + ').', severity: 'normal', error: e }, areas)));
+  return wrap(pageHead('IT support', 'Report a problem', 'Send bugs, errors and problems to the Telecare Grenada platform owner, and follow their replies.', [btn('Report a problem', 'btn-primary', () => reportProblemDialog({ page: '' }, areas), 'bug')]), list, h('<div style="height:16px"></div>'), er);
+};
+const _ivDash = IV.dashboard;
+IV.dashboard = async () => {
+  const [node, { errors }] = await Promise.all([_ivDash(), api('/hospital/it/errors')]);
+  const c = card('Recent errors', h(`<div class="card-body"><p class="small muted">${errors.length ? errors.length + ' error' + (errors.length === 1 ? '' : 's') + ' recorded in the last 7 days. The latest: ' + esc(errors[0].message) : 'No errors recorded in the last 7 days.'}</p></div>`), linkAct('Report a problem', '#/support'));
+  const col = node.querySelector('.grid .stack:last-child'); if (col) col.append(c); else node.append(c);
+  return node;
 };

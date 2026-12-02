@@ -166,21 +166,36 @@ over the database stops saving and shuts down.
 
 A hospital signs in on the normal sign-in screen (there is no separate hospital tab). Its accounts belong to one
 hospital organisation, and each role sees something different. The server enforces this, not just the menus:
-hospital administrators, nurses and IT staff can only reach `/api/hospital/*` and their own account settings.
+hospital administrators, nurses and IT staff can only reach their own endpoints, and hospital admissions staff
+can only reach booking endpoints.
 
 | Role | Sees and does | Never sees |
 |---|---|---|
-| Hospital administrator | Network overview; hospitals, health centres and medical stations; adds and links partner facilities; adds doctors, nurses, admissions staff and IT; changes roles and facilities; disables accounts; reset links; staff activity | Patient charts (activity shows actions, with patient details hidden) |
-| Doctor | The normal doctor workspace, plus nurses' notes in the chart | Other hospitals' patients |
-| Nurse | Today's schedule and check-in; patient list; nursing chart (allergies, problems, medicines, immunisations, family history, vitals, visits); records vitals; nursing notes ("Concern for doctor" alerts the doctor) | Doctor notes, documents, prescribing, billing |
-| Admissions & records | The normal front-desk tools: scheduling, registration, billing | Clinical records |
-| IT support | System status; staff account health; unlock, reset two-step, sign out, reset links; sign-in log; connected systems (read only) | Any patient information; cannot add staff or change roles |
+| Hospital administrator | Network overview; facilities and the tests each offers; partner facilities; adds doctors, nurses, pharmacists, admissions and IT staff; roles, facilities, disable, reset links; staff activity | Patient records (activity hides patient details) |
+| Doctor | The normal doctor workspace; nurses' notes; orders tests, scans and procedures; writes reports | Other hospitals' patients |
+| Nurse | Schedule and check-in; nursing chart; the full medical record and its PDF (read only); vitals; nursing notes; tests and scans list, completes dialysis, blood test and therapy sessions | Billing |
+| Pharmacist (government pharmacy) | Every prescription from the hospital's doctors (and only those); those patients' full medical record (read only) | Private doctors' prescriptions |
+| Admissions | Appointments, check-in, registration, booking tests and scans (including from outside referrals) | Medical records, results, documents, billing |
+| IT support | System status; staff accounts (unlock, reset two-step, sign out, reset links); sign-in log; connected systems; errors the app recorded; problem reports to the platform owner | Any patient information |
 
-On the beta (`DEMO_DATA` not `false`), the demo network is added once at start-up: General Hospital (main),
-Princess Alice, Princess Royal and Mt. Gay Psychiatric hospitals, 6 district health centres, 29 medical stations
-and one partner (St. Augustine's Medical Services). Demo hospital accounts use `@ghn.telecare.gd` addresses, never
-receive email, and share one password that is given to the owner separately (only its hash is in the code).
-Production (`DEMO_DATA=false`) starts with no hospital.
+**Prescriptions.** A hospital doctor's prescriptions go to the hospital's government pharmacy only. Private doctors'
+prescriptions go to the private pharmacy network as before; the government pharmacy is not offered to them.
+
+**Tests, scans and procedures** (`procedures.js`): X-ray, ultrasound, CT, MRI, mammogram, ECG, echocardiogram,
+stress test, blood tests, haemodialysis, endoscopy and physiotherapy. Any doctor can order one at a facility
+that offers it; the patient or the hospital's admissions team picks a free time (dialysis and physiotherapy can
+be booked as a series); a doctor writes the report for scans, heart tests and procedures; the ordering doctor and
+the patient are told. Results and images appear in the health file and its PDF.
+
+**Problem reports.** Hospital IT staff report bugs to the platform owner (Owner console > Problem reports, with
+email). The app also records its own errors (browser and server, never record contents) for IT and the owner.
+
+On the beta (`DEMO_DATA` not `false`) a demo network is added at start-up: 4 hospitals, 6 district health centres,
+29 medical stations, a partner, 14 doctors across 14 specialties, nurses, a government pharmacy and pharmacist,
+admissions, IT, demo bookings and five synthetic scan images (`demo-scans/`, clearly marked as demo images, not
+real patients). Demo hospital accounts use `@ghn.telecare.gd` addresses, never receive email, and share one
+password given to the owner separately (only its hash is in the code). Production (`DEMO_DATA=false`) starts with
+no hospital.
 
 ## Project layout
 
@@ -189,6 +204,8 @@ telecare-platform/
 ├── server.js       API, access control, verification, notifications, files, WebSockets, video signalling
 ├── mailer.js       privacy-safe email (Brevo API or SMTP)
 ├── video.js        video providers: LiveKit access passes, Daily rooms and tokens
+├── procedures.js   tests, scans and procedures: catalogue, free times, orders, reports
+├── demo-scans/     synthetic demo scan images for the beta (not real patients)
 ├── hospital.js     hospital network: administrator, nurses, IT support, facilities and partners
 ├── fhir.js         HL7 FHIR R4: API for connected systems, patient consent, import into charts
 ├── filepdf.js      the health file as a PDF
@@ -203,7 +220,8 @@ telecare-platform/
 └── public/
     ├── index.html, styles.css
     ├── app.js      patient portal, clinician workspace, front desk, pharmacy, video
-    ├── hospital.js hospital administrator, nurse and IT support workspaces
+    ├── hospital.js hospital administrator, nurse, admissions and IT support workspaces
+    ├── care.js     tests and scans, full record for nurses and the government pharmacy, problem reports
     ├── portal.js   sign-in and registration, verification, owner console, profiles, documents, files, fees, staff
     └── manifest.webmanifest, sw.js, icons/   installable app
 ```

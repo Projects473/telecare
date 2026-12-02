@@ -123,6 +123,13 @@ module.exports = function filePdf(F, { forDoctor, baseUrl } = {}) {
   });
   else none('No released results yet.');
 
+  if ((F.procedures || []).length) {
+    section('Tests, scans and procedures');
+    table(F.procedures, [{ label: 'Test', w: 0.26, get: x => x.name + (x.sessionNo ? ' (' + x.sessionNo + '/' + x.sessions + ')' : ''), bold: true }, { label: 'When', w: 0.2, get: x => x.start ? dateTime(x.start) : 'Not booked yet' },
+      { label: 'Where', w: 0.24, get: x => x.facility }, { label: 'Status', w: 0.3, get: x => ({ requested: 'Waiting for a time', scheduled: 'Booked', arrived: 'In progress', done: x.report ? 'Reported' + (x.reportedByName ? ' by ' + x.reportedByName : '') : 'Completed' })[x.status] || x.status }]);
+    F.procedures.filter(x => x.report).forEach(x => { room(40); text(x.name + ' report' + (x.images && x.images.length ? ' (' + x.images.length + ' image' + (x.images.length === 1 ? '' : 's') + ' on file)' : '') + ': ' + x.report, { size: 9, color: MUTED }); doc.moveDown(0.2); });
+    doc.moveDown(0.3);
+  }
   section('Prescriptions');
   if ((F.prescriptions || []).length) table(F.prescriptions, [{ label: 'Medicine', w: 0.32, get: r => r.name, bold: true }, { label: 'Directions', w: 0.3, get: r => r.directions }, { label: 'Prescribed', w: 0.18, get: r => date(r.createdAt) + (r.prescriberName ? '\n' + r.prescriberName : '') },
     { label: 'Status', w: 0.2, get: r => r.status === 'dispensed' ? 'Dispensed' + (r.dispensedPharmacy ? ', ' + r.dispensedPharmacy : '') : 'Sent to pharmacies' }]);

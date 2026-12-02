@@ -289,6 +289,8 @@ const NAV = {
   pharmacist: [
     { g: 'Pharmacy network' }, { r: 'dashboard', l: 'Prescriptions', i: 'pill', b: 'openItems' }, { r: 'activity', l: 'Dispensing log', i: 'clock' }, { r: 'security', l: 'Security', i: 'shield' }]
 };
+/* a role can have a variant (e.g. admissions staff at a hospital): its own menu and pages */
+const roleKey = u => (u && window.ROLE_KEY && window.ROLE_KEY(u)) || (u && u.role);
 const NAV_ALIAS = { book: 'visits', call: null, chart: 'patients', patient: 'patients', encounter: 'schedule', messages: null };
 function route() {
   const raw = (location.hash || '').replace(/^#\/?/, '');
@@ -303,7 +305,7 @@ async function startApp() {
   const u = S.user;
   const root = $('#root'); root.innerHTML = '';
   root.append(h(`<header class="bar"><div class="bar-in">
-    <a class="brand" href="#/${defaultRoute()}"><span class="logo">${LOGO}</span><span class="t">Telecare Grenada<span class="sub">${{ clinician: 'Clinician workspace', admin: 'Front desk', patient: 'Patient portal', pharmacist: 'Pharmacy network', owner: 'Owner console', ...(window.ROLE_LABEL || {}) }[u.role]}</span></span></a>
+    <a class="brand" href="#/${defaultRoute()}"><span class="logo">${LOGO}</span><span class="t">Telecare Grenada<span class="sub">${{ clinician: 'Clinician workspace', admin: 'Front desk', patient: 'Patient portal', pharmacist: 'Pharmacy network', owner: 'Owner console', ...(window.ROLE_LABEL || {}) }[roleKey(u)]}</span></span></a>
     <span class="spacer"></span>
     <button class="icon-btn" id="refreshBtn" title="Refresh" aria-label="Refresh this page">${ic('refresh', 18)}</button>
     <button class="icon-btn bell" id="bellBtn" title="Notifications" aria-label="Notifications">${ic('bell', 18)}<i class="bdot" id="bellDot" hidden></i></button>
@@ -317,7 +319,7 @@ async function startApp() {
   $('#bellBtn').onclick = openNotifications;
   $('#meAvatar').replaceWith(Object.assign(avatarEl(u), { id: 'meAvatar' }));
   $('#logoutBtn').onclick = async () => { try { await api('/logout', { method: 'POST', quiet: true }); } catch {} cleanupCall(); stopIdle(); S.user = null; location.hash = ''; location.reload(); };
-  $('#sideFoot').innerHTML = window.ROLE_FOOT && window.ROLE_FOOT[u.role] ? window.ROLE_FOOT[u.role](u) : u.role === 'clinician' ? `<b>${esc(u.name)}</b><br>${esc(u.specialty || 'Clinician')} · ${esc(u.practiceName || '')}`
+  $('#sideFoot').innerHTML = window.ROLE_FOOT && window.ROLE_FOOT[roleKey(u)] ? window.ROLE_FOOT[roleKey(u)](u) : u.role === 'clinician' ? `<b>${esc(u.name)}</b><br>${esc(u.specialty || 'Clinician')} · ${esc(u.practiceName || '')}`
     : u.role === 'admin' ? `<b>${esc(u.name)}</b><br>${esc(u.title || 'Front desk')} · ${esc(u.practiceName || '')}<br><span class="faint">Scheduling and billing only. Clinical records are restricted.</span>`
     : u.role === 'pharmacist' ? `<b>${esc(u.name)}, ${esc(u.credentials || 'RPh')}</b><br>${esc(u.pharmacy)}${u.isOrgOwner ? ' · Manager' : ''}<br><span class="faint">You see prescriptions and allergies only.</span>`
     : u.role === 'owner' ? `<b>${esc(u.name)}</b><br>Platform owner<br><span class="faint">You approve and revoke doctors and pharmacies. Patient records stay with their care team.</span>`
@@ -333,7 +335,7 @@ function drawNav() {
   const nav = $('#nav'); if (!nav || !S.user) return;
   const cur = route().name, active = NAV_ALIAS[cur] === undefined ? cur : (NAV_ALIAS[cur] || (S.user.role === 'clinician' ? 'inbox' : cur === 'messages' ? 'messages' : 'visits'));
   nav.innerHTML = '';
-  NAV[S.user.role].forEach(n => {
+  NAV[roleKey(S.user)].forEach(n => {
     if (n.g) { nav.append(h(`<div class="grp">${esc(n.g)}</div>`)); return; }
     let b = n.b ? S.sum[n.b] : 0;
     if (n.b === 'balanceDue') b = b > 0 ? '!' : 0;
@@ -346,7 +348,7 @@ function navBadge(n) { let b = n.b ? S.sum[n.b] : 0; if (n.b === 'balanceDue') b
 function activeNav() { const cur = route().name; return NAV_ALIAS[cur] === undefined ? cur : (NAV_ALIAS[cur] || (S.user.role === 'clinician' ? 'inbox' : cur === 'messages' ? 'messages' : 'visits')); }
 function drawTabbar() {
   const bar = $('#tabbar'); if (!bar || !S.user) return;
-  const items = NAV[S.user.role].filter(n => n.r), main = TABS[S.user.role], act = activeNav();
+  const items = NAV[roleKey(S.user)].filter(n => n.r), main = TABS[roleKey(S.user)], act = activeNav();
   const more = items.filter(n => !main.includes(n.r)), moreBadge = more.some(n => navBadge(n));
   bar.innerHTML = '';
   main.map(r => items.find(n => n.r === r)).forEach(n => { const b = navBadge(n); bar.append(h(`<a href="#/${n.r}" class="${n.r === act ? 'on' : ''}">${ic(n.i, 22)}<span>${esc(n.l.replace(' & claims', '').replace('Test results', 'Results').replace('Doctors & pharmacies', 'Providers').replace('All users', 'Users').replace('My practice & staff', 'Practice'))}</span>${b ? `<i class="badge">${b}</i>` : ''}</a>`)); });
@@ -376,7 +378,7 @@ const LIVE = new Set(['notifications', 'applications', 'providers', 'files', 'te
 async function render() {
   if (!S.user) return;
   const { name, param } = route();
-  const views = { clinician: CV, admin: AV, patient: PV, pharmacist: RV, owner: OV, ...(window.ROLE_VIEWS || {}) }[S.user.role];
+  const views = { clinician: CV, admin: AV, patient: PV, pharmacist: RV, owner: OV, ...(window.ROLE_VIEWS || {}) }[roleKey(S.user)];
   const fn = views[name];
   if (!fn) { location.replace('#/' + defaultRoute()); return; }
   if (S.call) { if (name !== 'call') dockCall(); else if (param !== S.call.id) cleanupCall(); }   // a live call follows you around the app until End visit
