@@ -51,6 +51,11 @@ const LOGO = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke
 const INSURERS = ['Self-pay', 'Sagicor', 'Pan-American Life', 'Guardian Life', 'Massy United Insurance'];
 const ACTIVE = ['scheduled', 'checked_in', 'in_progress'];
 
+/* family accounts: requests made while managing a family member carry X-Act-As (the server checks the permission) */
+(function actAsFetch() {
+  const f = window.fetch.bind(window);
+  window.fetch = (u, o = {}) => { try { const a = sessionStorage.getItem('tc_act_as'); if (a && typeof u === 'string' && u.startsWith('/api/')) o = { ...o, headers: { ...(o.headers || {}), 'X-Act-As': a } }; } catch {} return f(u, o); };
+})();
 async function api(path, opts = {}) {
   const headers = {};
   if (opts.body) headers['Content-Type'] = 'application/json';
@@ -246,12 +251,13 @@ async function boot() {
   const q = new URLSearchParams(location.search);
   if (q.get('invite') || q.get('reset')) { renderAuth(); return; }
   let me;
-  try { me = await api('/me', { quiet: true }); } catch { renderAuth(); return; }
-  S.user = me.user;
+  try { me = await api('/me', { quiet: true }); } catch (e) { if (e.code === 'act_as_denied') { try { sessionStorage.removeItem('tc_act_as'); } catch {} return boot(); } renderAuth(); return; }
+  S.user = me.user; S.actor = me.actor || null;
   if (me.gate) { showGate(me.gate); return; }
   await startApp();
 }
 function signedOut(msg) {
+  try { sessionStorage.removeItem('tc_act_as'); } catch {}
   if (!S.user) return;
   cleanupCall(); stopIdle(); closeModal();
   try { if (S.ws) { const w = S.ws; S.ws = null; w.close(); } } catch {}
@@ -320,7 +326,7 @@ async function startApp() {
   $('#refreshBtn').onclick = refreshApp;
   $('#bellBtn').onclick = openNotifications;
   $('#meAvatar').replaceWith(Object.assign(avatarEl(u), { id: 'meAvatar' }));
-  $('#logoutBtn').onclick = async () => { try { await api('/logout', { method: 'POST', quiet: true }); } catch {} cleanupCall(); stopIdle(); S.user = null; location.hash = ''; location.reload(); };
+  $('#logoutBtn').onclick = async () => { try { sessionStorage.removeItem('tc_act_as'); } catch {} try { await api('/logout', { method: 'POST', quiet: true }); } catch {} cleanupCall(); stopIdle(); S.user = null; location.hash = ''; location.reload(); };
   $('#sideFoot').innerHTML = window.ROLE_FOOT && window.ROLE_FOOT[roleKey(u)] ? window.ROLE_FOOT[roleKey(u)](u) : u.role === 'clinician' ? `<b>${esc(u.name)}</b><br>${esc(u.specialty || 'Clinician')} · ${esc(u.practiceName || '')}`
     : u.role === 'admin' ? `<b>${esc(u.name)}</b><br>${esc(u.title || 'Front desk')} · ${esc(u.practiceName || '')}<br><span class="faint">Scheduling and billing only. Clinical records are restricted.</span>`
     : u.role === 'pharmacist' ? `<b>${esc(u.name)}, ${esc(u.credentials || 'RPh')}</b><br>${esc(u.pharmacy)}${u.isOrgOwner ? ' · Manager' : ''}<br><span class="faint">You see prescriptions and allergies only.</span>`
@@ -1032,7 +1038,7 @@ CV.dashboard = async () => {
   const kpi = (l, n, s, icon) => h(`<div class="card kpi"><div class="l">${ic(icon, 15)}${esc(l)}</div><div class="n tnum">${n}</div><div class="s">${esc(s)}</div></div>`);
   const kpis = h('<div class="kpis"></div>');
   kpis.append(kpi("Today's visits", today.length, doneToday + ' completed', 'cal'), kpi('Checked in now', today.filter(a => a.status === 'checked_in').length, 'Ready to be seen', 'check'),
-    kpi('Inbox', items.length, `${S.sum.unreadMessages || 0} messages · ${S.sum.pendingRefills || 0} refills · ${S.sum.resultsToReview || 0} results`, 'inbox'), kpi('Charges, last 30 days', money(R.charges30), R.visits30 + ' signed visits', 'bars'));
+    kpi('Inbox', items.length, `${S.sum.unreadMessages || 0} messages · ${S.sum.pendingRefills || 0} refills · ${S.sum.resultsToReview || 0} results`, 'inbox'), (isPublicDoc() ? kpi('Visits signed, 30 days', R.visits30, 'Public hospital: no charge to patients', 'bars') : kpi('Charges, last 30 days', money(R.charges30), R.visits30 + ' signed visits', 'bars')));
 
   const sched = card("Today's schedule", null, linkAct('Full schedule', '#/schedule'));
   const sl = h('<div class="list"></div>'); sched.append(sl);
@@ -1173,7 +1179,7 @@ CV.patients = async () => {
   };
   search.oninput = () => draw(search.value.trim());
   draw('');
-  return wrap(pageHead('Patient panel', 'Patients', patients.length + ' patients on your care team. Only you, and doctors you refer to, can open these charts.', [search, btn('Emergency access', 'btn-danger-ghost', emergencyDialog, 'alert'), btn('New patient', 'btn-primary', () => registerPatientDialog(), 'plus')]), tb);
+  return wrap(pageHead('Patient panel', 'Patients', (isPublicDoc() ? patients.length + ' patients at the hospital. You can read every hospital patient\'s chart; only their own doctors can change it. Restricted records (such as HIV) open only for the patient\'s own doctors.' : patients.length + ' patients on your care team. Only you, and doctors you refer to, can open these charts.'), [search, btn('Emergency access', 'btn-danger-ghost', emergencyDialog, 'alert'), btn('New patient', 'btn-primary', () => registerPatientDialog(), 'plus')]), tb);
 };
 
 /* ---------- chart ---------- */
@@ -1558,26 +1564,34 @@ async function rescheduleDialog(a) {
 function registerPatientDialog(after) {
   const body = h(`<div>
     <div class="frow"><div class="field" style="margin:0"><label for="rp_name">Full name</label><input id="rp_name" type="text" autocomplete="off"></div>
-    <div class="field" style="margin:0"><label for="rp_email">Email (portal sign-in)</label><input id="rp_email" type="email" autocomplete="off"></div></div>
+    <div class="field" style="margin:0"><label for="rp_email">Email (optional)</label><input id="rp_email" type="email" autocomplete="off"></div></div>
     <div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="rp_dob">Date of birth</label><input id="rp_dob" type="date"></div>
     <div class="field" style="margin:0"><label for="rp_sex">Sex</label><select id="rp_sex"><option></option><option>Female</option><option>Male</option><option>Other</option></select></div>
     <div class="field" style="margin:0"><label for="rp_phone">Mobile</label><input id="rp_phone" type="tel" placeholder="(473) 000-0000"></div></div>
-    <div class="field"><label for="rp_addr">Address</label><input id="rp_addr" type="text" placeholder="e.g. Grand Anse, St. George"></div>
+    <div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="rp_addr">Address</label><input id="rp_addr" type="text" placeholder="e.g. Grand Anse, St. George"></div>
+    <div class="field" style="margin:0"><label for="rp_par">Parish</label><select id="rp_par"><option value="">Choose</option>${["St. George", 'St. Andrew', 'St. David', 'St. John', 'St. Mark', 'St. Patrick', 'Carriacou', 'Petite Martinique'].map(x => `<option>${x}</option>`).join('')}</select></div>
+    <div class="field" style="margin:0"><label for="rp_nhi">NHI number (if any)</label><input id="rp_nhi" type="text" maxlength="30"></div></div>
     <div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="rp_ins">Insurance</label><select id="rp_ins">${S.meta.insurers.map(i => `<option>${esc(i)}</option>`).join('')}</select></div>
     <div class="field" style="margin:0"><label for="rp_pol">Policy number</label><input id="rp_pol" type="text"></div></div>
-    ${S.user.role === 'admin' ? `<div class="field"><label for="rp_doc">Assigned doctor</label><select id="rp_doc">${S.meta.clinicians.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>` : ''}
-    <p class="small muted" style="margin-top:10px">${ic('shield', 12)} The patient gets an email invitation with a one-time link to set their own password.</p><div id="rp_out"></div></div>`);
+    ${['admin', 'nurse'].includes(S.user.role) ? `<div class="field"><label for="rp_doc">Assigned doctor</label><select id="rp_doc">${S.meta.clinicians.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>` : ''}
+    <p class="small muted" style="margin-top:10px">${ic('shield', 12)} The patient gets their own Telecare account to see their file, results and bookings at any time. With an email, they get an invitation by email. Without one, you get a sign-in ID and a one-time link to give them (for example by WhatsApp or SMS).</p><div id="rp_out"></div></div>`);
   let created = null;
   modal({ title: 'Register new patient', body, wide: true, actions: [{ label: 'Close', onClick: () => { if (created && after) setTimeout(() => after(created), 0); else render(); } }, { label: 'Register patient', kind: 'btn-primary', icon: 'plus', onClick: async b => {
     const out = b.querySelector('#rp_out'); out.innerHTML = '';
     if (created) return false;
     try {
-      const r = await api('/patients', { body: { name: val(b, '#rp_name'), email: val(b, '#rp_email'), dob: val(b, '#rp_dob'), sex: val(b, '#rp_sex'), phone: val(b, '#rp_phone'), address: val(b, '#rp_addr'), insurer: val(b, '#rp_ins'), policyNo: val(b, '#rp_pol'), clinicianId: val(b, '#rp_doc') } });
+      const r = await api('/patients', { body: { name: val(b, '#rp_name'), email: val(b, '#rp_email'), dob: val(b, '#rp_dob'), sex: val(b, '#rp_sex'), phone: val(b, '#rp_phone'), address: val(b, '#rp_addr'), parish: val(b, '#rp_par'), nhiNumber: val(b, '#rp_nhi'), insurer: val(b, '#rp_ins'), policyNo: val(b, '#rp_pol'), clinicianId: val(b, '#rp_doc') } });
       created = r.patient;
-      out.append(inviteBox(r.patient.name + ' registered as ' + r.patient.mrn, r.patient.email, r.inviteLink, r.emailed));
+      if (r.noEmail) {
+        const box = h(`<div class="cred" style="margin-top:14px"><b>${esc(r.patient.name)} registered as ${esc(r.patient.mrn)}</b>
+          <p class="small muted" style="margin:6px 0 10px">Give the patient these details. They open the link once to choose a password, then sign in any time with the sign-in ID. They can add an email later in their profile. The link expires in 7 days.</p>
+          <div class="kv"><span>Sign-in ID</span><b>${esc(r.signInId)}</b></div><div class="linkrow" style="margin-top:8px"><input type="text" readonly value="${esc(r.inviteLink)}" aria-label="One-time link"></div></div>`);
+        box.querySelector('.linkrow').append(btn('Copy', 'btn-ghost btn-sm', async () => { try { await navigator.clipboard.writeText('Telecare Grenada sign-in ID: ' + r.signInId + '\nSet your password (one time): ' + r.inviteLink); toast('Copied'); } catch { box.querySelector('input').select(); } }, 'doc'));
+        out.append(box);
+      } else out.append(inviteBox(r.patient.name + ' registered as ' + r.patient.mrn, r.patient.email, r.inviteLink, r.emailed));
       b.querySelectorAll('input,select').forEach(x => x.disabled = true);
       const foot = S.modal.querySelector('.dlg-foot'); foot.lastElementChild.remove();
-      foot.firstElementChild.querySelector('span').textContent = after ? 'Continue to booking' : 'Done';
+      foot.firstElementChild.querySelector('span').textContent = after ? (S.user.role === 'nurse' ? 'Open patient' : 'Continue to booking') : 'Done';
       foot.firstElementChild.className = 'btn btn-primary';
     } catch (e) { out.append(h(`<div class="err">${esc(e.message)}</div>`)); }
     return false;

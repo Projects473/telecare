@@ -11,7 +11,8 @@
 const REF = require('./reference');
 const DAY = 864e5, H = 36e5, MIN = 6e4;
 const pick = a => a[Math.floor(Math.random() * a.length)];
-const icd = c => REF.ICD10.find(x => x.code === c) || { code: c, name: c };
+const SPEC = require('./specialties');
+const icd = c => REF.ICD10.find(x => x.code === c) || (SPEC.ICD[c] ? { code: c, name: SPEC.ICD[c] } : { code: c, name: c });
 
 const PROFILES = [
   { conditions: [['Essential hypertension', 'I10', '2021']], allergies: [['Penicillin', 'Rash', 'Moderate']],
@@ -69,6 +70,7 @@ module.exports = function makeSample(db) {
     const a = db.insert('appointments', { id: db.id('a'), sample: true, patientId: p.id, clinicianId: doc.id, start, duration: 20, visitType: 'Video visit', bookedBy: p.id, bookedByRole: 'patient', adminNote: '',
       reason: V.reason, category: 'General', intake: {}, summary: '', urgent: false, quotedFee: 0, status: 'done', note: V.note, instructions: V.instructions, emCode: V.code, dx: V.dx, followUp: '6 weeks',
       avs: { date: done, clinician: doc.name, diagnoses: V.dx.map(icd), instructions: V.instructions, medications: [V.rx[0] + ', ' + V.rx[1]], followUp: '6 weeks', labs: [] }, invoiceId: null, createdAt: start - 3 * DAY, completedAt: done, signedBy: doc.id });
+    const pr = db.get('practices', doc.practiceId); if (pr && pr.kind === 'hospital') return a;   // public hospital: no charge for the visit
     const fees = doc.fees && doc.fees.visits ? doc.fees.visits.find(x => x.code === V.code) : null;
     const fee = fees ? fees.amount : REF.EM_CODES[V.code].fee, self = /self/i.test(p.insurer || 'Self-pay'), pct = self ? 0 : REF.COVERAGE_PCT;
     const ins = +(fee * pct / 100).toFixed(2), pat = +(fee - ins).toFixed(2);
@@ -127,29 +129,35 @@ module.exports = function makeSample(db) {
   }
   function forDoctor(doc) {
     if (!enabled || doc.sampleSeeded) return;
-    const now = Date.now(), people = SAMPLE_PEOPLE.slice().sort(() => Math.random() - 0.5).slice(0, 4);
-    const pts = people.map((person, i) => samplePatient(doc, person, PROFILES[i % PROFILES.length]));
-    pts.forEach((p, i) => { const past = pastVisit(p, doc, PROFILES[i % PROFILES.length], 14 + i * 9, { claim: i === 1 ? 'denied' : i === 2 ? 'paid' : 'submitted', paid: i === 3 });
-      if (i < 2) prescription(p, doc, [PROFILES[i % PROFILES.length].visit.rx], { createdAt: past.completedAt, pharmacy: pick(pharmacies()), apptId: past.id }); });
+    /* the patients and their problems match the doctor's specialty (specialties.js); general profiles otherwise */
+    const set = SPEC.forSpecialty(doc.specialty), PR = set ? set.profiles : PROFILES, CMP = set ? set.complaints : COMPLAINTS;
+    const now = Date.now(), pool = SPEC.peopleFor(set, SAMPLE_PEOPLE), people = pool.slice().sort(() => Math.random() - 0.5).slice(0, 4);
+    const prof = i => PR[i % PR.length];
+    const pts = people.map((person, i) => samplePatient(doc, person, prof(i)));
+    pts.forEach((p, i) => { const past = pastVisit(p, doc, prof(i), 14 + i * 9, { claim: i === 1 ? 'denied' : i === 2 ? 'paid' : 'submitted', paid: i === 3 });
+      if (i < 2) prescription(p, doc, [prof(i).visit.rx], { createdAt: past.completedAt, pharmacy: pick(pharmacies()), apptId: past.id }); });
     // today's and tomorrow's schedule
     const d = new Date(); let base = d.getHours() < 16 ? Math.ceil(now / (30 * MIN)) * 30 * MIN : nextSlot(1, 9);
     const visit = (p, start, status, [reason, category], summary) => db.insert('appointments', { id: db.id('a'), sample: true, patientId: p.id, clinicianId: doc.id, start: freeSlot(doc.id, start), duration: 20, visitType: 'Video visit',
       bookedBy: p.id, bookedByRole: 'patient', adminNote: '', reason, category, intake: {}, summary, urgent: false, quotedFee: 0, status, checkedInAt: status === 'checked_in' ? now : undefined, consentAt: status === 'checked_in' ? now : undefined,
       note: '', instructions: '', emCode: null, dx: [], followUp: '', avs: null, invoiceId: null, createdAt: now - DAY, completedAt: null });
-    const c = COMPLAINTS.slice().sort(() => Math.random() - 0.5);
+    const c = set ? CMP.slice() : CMP.slice().sort(() => Math.random() - 0.5);
     visit(pts[0], base, 'checked_in', c[0], 'Sample patient, checked in and waiting. ' + (pts[0].conditions[0] ? 'Known ' + pts[0].conditions[0].name.toLowerCase() + '.' : 'No chronic conditions.'));
     visit(pts[1], base + 60 * MIN, 'scheduled', c[1], '');
     visit(pts[2], base + 120 * MIN, 'scheduled', c[2], '');
     visit(pts[3], nextSlot(1, 11), 'scheduled', c[3], '');
     // inbox: a result to review, a refill request, unread messages
-    lab(pts[1], doc, PROFILES[1].visit.lab, 'resulted', null, '', 1);
-    lab(pts[0], doc, PROFILES[0].visit.lab, 'released', null, PROFILES[0].visit.comment, 10);
-    db.insert('refills', { id: db.id('rf'), sample: true, patientId: pts[0].id, clinicianId: doc.id, medication: (pts[0].meds[0] ? pts[0].meds[0].name + ' ' + pts[0].meds[0].dose : 'Amlodipine 5 mg'), pharmacy: pick(pharmacies()),
+    if (prof(1).visit.lab) lab(pts[1], doc, prof(1).visit.lab, 'resulted', null, '', 1);
+    if (prof(0).visit.lab) lab(pts[0], doc, prof(0).visit.lab, 'released', null, prof(0).visit.comment, 10);
+    if (pts[0].meds[0] || !set) db.insert('refills', { id: db.id('rf'), sample: true, patientId: pts[0].id, clinicianId: doc.id, medication: (pts[0].meds[0] ? (pts[0].meds[0].name + ' ' + pts[0].meds[0].dose).trim() : 'Amlodipine 5 mg'), pharmacy: pick(pharmacies()),
       note: 'Down to my last few tablets.', status: 'pending', createdAt: now - 4 * H, decidedAt: null, decisionNote: '' });
-    thread(pts[2], doc, 'Question about my inhaler', [['p', 'Hello Doctor, should I keep using the brown inhaler even on days when I feel fine?', 6]], doc.id);
-    thread(pts[1], doc, 'Sugar readings this week', [['p', 'My morning readings were 8.2, 7.9, 9.1 and 8.4. Is that okay?', 26], ['doc', 'Thanks, those are improving. Keep logging and we will review at your visit.', 20], ['p', 'Will do, thank you!', 19]], doc.id);
+    if (set) set.threads.forEach(([subject, msgs], i) => thread(pts[2 - i], doc, subject, msgs, doc.id));
+    else {
+      thread(pts[2], doc, 'Question about my inhaler', [['p', 'Hello Doctor, should I keep using the brown inhaler even on days when I feel fine?', 6]], doc.id);
+      thread(pts[1], doc, 'Sugar readings this week', [['p', 'My morning readings were 8.2, 7.9, 9.1 and 8.4. Is that okay?', 26], ['doc', 'Thanks, those are improving. Keep logging and we will review at your visit.', 20], ['p', 'Will do, thank you!', 19]], doc.id);
+    }
     // an open prescription in the network
-    prescription(pts[3], doc, [['Cetirizine 10 mg tablets', 'One tablet daily as needed', '30 tablets']], { createdAt: now - 90 * MIN });
+    prescription(pts[3], doc, [set ? prof(3).visit.rx : ['Cetirizine 10 mg tablets', 'One tablet daily as needed', '30 tablets']], { createdAt: now - 90 * MIN });
     doc.sampleSeeded = true; db.save();
   }
 

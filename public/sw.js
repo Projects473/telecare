@@ -1,7 +1,7 @@
 /* Telecare Grenada service worker: caches the app shell so the app opens fast and installs to the home screen.
    API calls and health data are never cached. */
-const CACHE = 'telecare-shell-v27';
-const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/portal.js', '/hospital.js', '/care.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon.svg', '/favicon.ico'];
+const CACHE = 'telecare-shell-v28';
+const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/portal.js', '/hospital.js', '/care.js', '/extras.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon.svg', '/favicon.ico'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {

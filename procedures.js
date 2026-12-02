@@ -265,16 +265,16 @@ module.exports = function procedures(x) {
     return DEFAULT_OFFERS[f.kind] || [];
   }
   function demoBookings(h, docs) {
-    if (db.find('procedures', p => p.hospitalId === h.id)) return;
+    if (db.find('procedures', p => p.hospitalId === h.id && p.demo)) return;
     const main = db.find('facilities', f => f.networkId === h.id && f.main); if (!main) return;
     const ptOf = d => d && db.find('users', p => p.role === 'patient' && p.primaryClinicianId === d.id);
     const nextDay = n => { let d = Date.now(), k = 0; while (k < n) { d += DAY; if (![0, 6].includes(weekday(dayOf(d)))) k++; } return dayOf(d); };
     const today = dayOf(Date.now()), base = { facilityId: main.id, hospitalId: h.id, createdAt: Date.now() - 2 * DAY, priority: 'routine', createdBy: (docs.ed || {}).id };
-    const add = o => db.insert('procedures', { id: db.id('px'), orderId: db.id('pxo'), sessionNo: null, sessions: 1, ...base, ...o });
+    const add = o => db.insert('procedures', { id: db.id('px'), orderId: db.id('pxo'), sessionNo: null, sessions: 1, demo: true, ...base, ...o });
     const ed = ptOf(docs.ed), card = ptOf(docs.cardio), ob = ptOf(docs.ob), neph = ptOf(docs.neph), ortho = ptOf(docs.ortho);
-    if (ed) add({ patientId: ed.id, service: 'xray', orderedBy: docs.ed.id, indication: 'Fall onto outstretched hand. Pain over the wrist. Exclude a fracture.', priority: 'urgent', status: 'requested', start: null });
+    if (ed) add({ patientId: ed.id, service: 'xray', orderedBy: docs.ed.id, indication: 'Deep cut to the hand from a cutlass. Exclude a foreign body or fracture.', priority: 'urgent', status: 'requested', start: null });
     if (card) add({ patientId: card.id, service: 'echo', orderedBy: docs.cardio.id, indication: 'Breathless on exertion. Assess heart function.', status: 'scheduled', start: at(nextDay(2), 10) });
-    if (ob) add({ patientId: ob.id, service: 'us', orderedBy: docs.ob.id, indication: 'Dating scan, about 12 weeks pregnant.', status: 'scheduled', start: at(nextDay(1), 9) });
+    if (ob) add({ patientId: ob.id, service: 'us', orderedBy: docs.ob.id, indication: 'Repeat scan: the placenta was low-lying on the first scan.', status: 'scheduled', start: at(nextDay(1), 9) });
     if (ortho) add({ patientId: ortho.id, service: 'mri', orderedBy: docs.ortho.id, indication: 'Knee locking after a twisting injury. Possible meniscal tear.', status: 'done', start: Date.now() - 6 * DAY, completedAt: Date.now() - 6 * DAY,
       report: 'Demo report. Tear of the posterior horn of the medial meniscus. No fracture. Small joint effusion.', reportedBy: (docs.rad || docs.ortho).id, reportedAt: Date.now() - 6 * DAY });
     if (neph) {
@@ -301,15 +301,15 @@ module.exports = function procedures(x) {
       if (!pt || !orderedBy) return;
       const t = Date.now() - daysAgo * DAY, images = [];
       for (const [file, label] of scans) images.push(await attach(pt, file, label, service === 'ecg' ? orderedBy : rad, t));
-      db.insert('procedures', { id: db.id('px'), orderId: db.id('pxo'), patientId: pt.id, service, facilityId: main.id, hospitalId: h.id, orderedBy: orderedBy.id, referredBy: '', indication, priority: 'routine',
+      db.insert('procedures', { id: db.id('px'), orderId: db.id('pxo'), demo: true, patientId: pt.id, service, facilityId: main.id, hospitalId: h.id, orderedBy: orderedBy.id, referredBy: '', indication, priority: 'routine',
         sessions: 1, sessionNo: null, status: 'done', start: t, completedAt: t + 36e5, completedBy: (service === 'ecg' ? orderedBy : rad).id, report, reportedBy: (service === 'ecg' ? orderedBy : rad).id, reportedAt: t + 36e5,
         images, createdAt: t - 2 * DAY, createdBy: orderedBy.id });
     };
     const ed = pts(docs.ed), card = pts(docs.cardio), ob = pts(docs.ob);
-    await done(ed[1], 'xray', docs.ed, 3, 'Cough and fever for 5 days. Exclude pneumonia.', 'Demo report. Lungs clear. No consolidation, effusion or pneumothorax. Heart size normal.', [['chest-xray.jpg', 'Chest X-ray PA']]);
+    await done(card[0], 'xray', docs.cardio, 3, 'Breathless with swollen ankles. Check for fluid on the lungs.', 'Demo report. Heart mildly enlarged. Small fluid collections at both lung bases, in keeping with heart failure.', [['chest-xray.jpg', 'Chest X-ray PA']]);
     await done(ed[2], 'xray', docs.ed, 1, 'Fell on outstretched hand. Tender over the distal radius.', 'Demo report. Undisplaced fracture of the distal radius. No dislocation. Suggest a cast and fracture clinic follow-up.', [['wrist-xray.jpg', 'Left wrist X-ray']]);
     await done(card[1], 'ecg', docs.cardio, 5, 'Palpitations.', 'Demo report. Sinus rhythm, rate 70. Normal axis and intervals. No acute ST changes.', [['ecg.jpg', 'ECG rhythm strip']]);
-    await done(ob[1] || ob[0], 'us', docs.ob, 7, 'Early pregnancy. Confirm dates.', 'Demo report. Single live intrauterine pregnancy. Crown-rump length 5.4 cm, about 12 weeks. Heartbeat seen.', [['obstetric-ultrasound.jpg', 'Obstetric ultrasound']]);
+    await done(ob[0], 'us', docs.ob, 7, 'Early pregnancy. Confirm dates.', 'Demo report. Single live intrauterine pregnancy. Crown-rump length 5.4 cm, about 12 weeks. Heartbeat seen. Placenta low-lying; repeat scan advised.', [['obstetric-ultrasound.jpg', 'Obstetric ultrasound']]);
     const mri = db.find('procedures', p => p.hospitalId === h.id && p.service === 'mri' && p.status === 'done');
     if (mri) { const pt = db.get('users', mri.patientId); mri.images = [await attach(pt, 'knee-mri.jpg', 'Right knee MRI', rad, mri.completedAt || Date.now())]; }
     db.save();

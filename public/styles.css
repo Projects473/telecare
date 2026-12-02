@@ -741,3 +741,42 @@ body.noscroll{overflow:hidden}
 .calldock .stage .awaynote{font-size:10.5px;padding:5px 7px;left:6px;right:6px;bottom:6px}
 /* v5.26: the picture-in-picture player stays on the page (tiny and see-through) so the browser can float it */
 .pipvid{position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:.01;pointer-events:none;z-index:1}
+
+/* ---------- v5.33: accessibility and display settings ---------- */
+html.text-large body{zoom:1.12}
+html.text-xlarge body{zoom:1.25}
+html.hc{--fg-muted:#2b3438;--fg-faint:#3d474d;--border:#7d8a8f}
+html.hc .pill{outline:1px solid currentColor}
+@media (prefers-color-scheme: dark){html.hc:not([data-theme="light"]){--fg-muted:#d7e3e0;--fg-faint:#c2d0cc;--border:#7fa39d}}
+html.hc[data-theme="dark"]{--fg-muted:#d7e3e0;--fg-faint:#c2d0cc;--border:#7fa39d}
+html.reduce-motion *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+@media (prefers-reduced-motion: reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.skip{position:absolute;left:-9999px;top:8px;z-index:9999;background:var(--fg);color:var(--bg);padding:10px 14px;border-radius:10px;font-weight:700}
+.skip:focus{left:12px}
+html.simple .btn{font-size:16px;padding:12px 18px}
+.bigbtns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.bigbtn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-height:120px;border-radius:18px;background:var(--surface);border:1px solid var(--border);color:var(--fg);text-decoration:none;font-weight:700;font-size:17px;text-align:center;padding:14px;box-shadow:var(--shadow)}
+.bigbtn svg{color:var(--accent-d)}
+@media (min-width:820px){.bigbtns{grid-template-columns:repeat(3,minmax(0,1fr))}}
+/* family */
+.famsel{max-width:180px;width:auto;padding:7px 10px;border-radius:10px;font-size:13px;margin-right:6px}
+.actbanner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--accent-soft);color:var(--accent-d);padding:10px max(16px,env(safe-area-inset-left,0px));font-size:14px}
+/* queue and feedback */
+.queuecard .qpos{width:52px;height:52px;border-radius:14px;background:var(--accent-soft);color:var(--accent-d);display:grid;place-items:center;font-size:24px;font-weight:800;flex:none}
+.stars{display:flex;gap:4px;margin-top:8px}
+.stars button{border:0;background:none;padding:2px;color:var(--fg-faint);cursor:pointer}
+.stars button:hover,.stars button.on{color:#f59e0b}
+.stars button.on svg,.stars button:hover svg{fill:#f59e0b}
+.chip.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+/* wards */
+.bedgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
+.bed{border:1px solid var(--border);border-radius:14px;padding:10px 12px;background:var(--surface);min-width:0}
+.bed.free{border-style:dashed;background:transparent}
+.bed.taken{border-left:4px solid var(--accent)}
+.bed .bl{font-size:12px;font-weight:800;letter-spacing:.04em;color:var(--fg-muted)}
+.bed .bn{font-weight:700;margin-top:2px}
+/* offline */
+.offbanner{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(76px + env(safe-area-inset-bottom,0px));z-index:900;background:var(--fg);color:var(--bg);padding:9px 14px;border-radius:30px;font-size:13px;display:flex;gap:8px;align-items:center;max-width:calc(100% - 32px);box-shadow:var(--shadow)}
+.chartwrap{min-width:0;overflow:hidden}
+@media (max-width:640px){.bar-in:has(.famsel) .brand .t{display:none}.famsel{max-width:150px}}

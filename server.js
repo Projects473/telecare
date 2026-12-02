@@ -73,7 +73,7 @@ async function iceServers() {
 }
 
 /* BUILD changes whenever the app's files change; open pages compare it and reload themselves onto the new version */
-const BUILD = (() => { const h = require('crypto').createHash('sha1'); for (const f of ['app.js', 'portal.js', 'hospital.js', 'care.js', 'styles.css', 'index.html']) { try { h.update(require('fs').readFileSync(path.join(__dirname, 'public', f))); } catch {} } return h.digest('hex').slice(0, 10); })();
+const BUILD = (() => { const h = require('crypto').createHash('sha1'); for (const f of ['app.js', 'portal.js', 'hospital.js', 'care.js', 'extras.js', 'styles.css', 'index.html']) { try { h.update(require('fs').readFileSync(path.join(__dirname, 'public', f))); } catch {} } return h.digest('hex').slice(0, 10); })();
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -96,14 +96,14 @@ app.use('/api', (req, res, next) => {   // CSRF: state-changing calls must come 
 });
 const apiLimit = SEC.limiter(600, 60e3);
 /* Hospital administrators, nurses and IT staff reach only the endpoints made for them (default deny). */
-const HOSP_OPEN = [/^\/(health|directory|register|login|login\/mfa|logout|session\/ping|password|password\/forgot|meta|summary|me|me\/email|me\/avatar|client-error)$/, /^\/token\//, /^\/mfa\//, /^\/notifications(\/read)?$/, /^\/users\/[^/]+\/avatar$/, /^\/hospital\//];
+const HOSP_OPEN = [/^\/(health|directory|register|login|login\/mfa|logout|session\/ping|password|password\/forgot|meta|summary|me|me\/email|me\/avatar|me\/settings|client-error|notifiable)$/, /^\/ministry\//, /^\/feedback\/summary$/, /^\/wards$/, /^\/token\//, /^\/mfa\//, /^\/notifications(\/read)?$/, /^\/users\/[^/]+\/avatar$/, /^\/hospital\//];
 /* nurses also read the full patient file and its documents; hospital admissions staff only book (no billing, documents or activity) */
-const NURSE_OPEN = [/^\/patients\/[^/]+\/file(\.pdf)?$/, /^\/documents\/[^/]+\/file$/, /^\/procedures/];
-const DESK_OPEN = [/^\/appointments/, /^\/availability$/, /^\/patients$/, /^\/patients\/[^/]+$/, /^\/procedures/];
+const NURSE_OPEN = [/^\/wards$/, /^\/admissions/, /^\/letters/, /^\/patients\/[^/]+\/(letters|vaccines|vaccinations)$/, /^\/patients$/, /^\/patients\/[^/]+\/file(\.pdf)?$/, /^\/documents\/[^/]+\/file$/, /^\/procedures/];
+const DESK_OPEN = [/^\/wards$/, /^\/admissions(\/[^/]+\/transfer)?$/, /^\/appointments/, /^\/availability$/, /^\/patients$/, /^\/patients\/[^/]+$/, /^\/procedures/];
 app.use('/api', (req, res, next) => {
   const c = req.cookies && req.cookies[COOKIE], s = c && db.get('sessions', SEC.hashToken(c)), u = s && db.get('users', s.uid);
   const extra = u && u.role === 'nurse' ? NURSE_OPEN : [];
-  if (u && (require('./hospital').HOSP_ROLES.includes(u.role) && !HOSP_OPEN.concat(extra).some(rx => rx.test(req.path)) || hospitalDesk(u) && !HOSP_OPEN.concat(DESK_OPEN).some(rx => rx.test(req.path)))) {
+  if (u && (require('./hospital').HOSP_ROLES.concat('ministry').includes(u.role) && !HOSP_OPEN.concat(extra).some(rx => rx.test(req.path)) || hospitalDesk(u) && !HOSP_OPEN.concat(DESK_OPEN).some(rx => rx.test(req.path)))) {
     audit(u, 'Access denied', 'role-restricted endpoint ' + req.path, { flag: 'denied' });
     return res.status(403).json({ error: 'You do not have access to this' });
   }
@@ -128,7 +128,7 @@ const orgOf = u => u ? (u.role === 'pharmacist' ? pharmacyOf(u) : PRACTICE_ROLES
 const isOrgOwner = u => { const o = orgOf(u); return !!(o && o.ownerId === u.id); };
 const practiceName = pid => { const p = db.get('practices', pid); return p ? p.name : ''; };
 /* a provider (doctor, front desk, pharmacist) can work only while they AND their organisation are active */
-const activeUser = u => !!u && u.status === 'active' && !u.disabled && (u.role === 'patient' || u.role === 'owner' || (orgOf(u) && orgOf(u).status === 'approved'));
+const activeUser = u => !!u && u.status === 'active' && !u.disabled && (u.role === 'patient' || u.role === 'owner' || u.role === 'ministry' || (orgOf(u) && orgOf(u).status === 'approved'));
 const clinicianIdsOf = practiceId => db.filter('users', u => u.role === 'clinician' && u.practiceId === practiceId && activeUser(u)).map(u => u.id);
 const approvedPharmacies = () => db.filter('pharmacies', p => p.status === 'approved' && !p.government);
 /* hospital doctors' prescriptions go to their hospital's government pharmacy only; everyone else's go to the private network */
@@ -164,8 +164,10 @@ function publicUser(u) {
 const brief = u => u ? { id: u.id, name: u.name, role: u.role, mrn: u.mrn, dob: u.dob, sex: u.sex, insurer: u.insurer, specialty: u.specialty, credentials: u.credentials,
   practiceId: u.practiceId, practiceName: practiceName(u.practiceId), avatar: avatarUrl(u), consultFee: u.role === 'clinician' ? consultFee(u) : undefined, publicHospital: publicDoc(u) || undefined, home: u.role === 'clinician' ? homeOf(u) : undefined } : null;
 
+const ALS = new (require('async_hooks').AsyncLocalStorage)();   // the family member acting for a patient, if any
 function audit(user, action, detail, meta = {}) {
   const m = { ...meta };
+  const st = ALS.getStore(); if (st && st.actor && user && st.actor.id !== user.id) detail = (detail ? detail + ' ' : '') + '(by family member ' + st.actor.name + ')';
   if (user && PRACTICE_ROLES.includes(user.role)) m.practiceId = m.practiceId || user.practiceId;
   if (user && user.role === 'pharmacist') m.pharmacy = m.pharmacy || user.pharmacy;
   return db.log(user ? user.id : null, action, detail, m);
@@ -292,6 +294,16 @@ function auth(req, res, next) {
   if (!r || r.expired) { res.clearCookie(COOKIE, { path: '/' }); return res.status(401).json({ error: r && r.expired ? 'You were signed out after ' + Math.round(IDLE_MS / 6e4) + ' minutes of inactivity.' : 'Please sign in', code: r && r.expired ? 'session_expired' : 'signed_out' }); }
   req.user = r.u; req.session = r.s;
   if (req.headers['x-background'] !== '1') r.s.lastSeen = Date.now();
+  /* family accounts: a patient can act for a child or a family member who gave them access */
+  const actAs = req.headers['x-act-as'];
+  if (actAs && actAs !== r.u.id && r.u.role === 'patient' && !gateFor(r.u)) {
+    const target = db.get('users', String(actAs));
+    if (!target || target.role !== 'patient' || !FEAT.canActAs(r.u, target.id)) return res.status(403).json({ error: 'You do not have access to that family member any more', code: 'act_as_denied' });
+    const p = req.originalUrl.split('?')[0];
+    if (/^\/api\/(password|mfa\/|me\/email|logout|family\/(dependants|grant))/.test(p)) return res.status(403).json({ error: 'Switch back to your own account to do this' });
+    req.actor = r.u; req.user = target;
+    return ALS.run({ actor: r.u }, () => next());
+  }
   const gate = gateFor(r.u);
   if (gate) {
     const p = req.originalUrl.split('?')[0];
@@ -311,7 +323,7 @@ function notify(uid, payload) {
 const ping = (...uids) => uids.flat().forEach(u => u && notify(u, { type: 'refresh' }));
 const redact = s => String(s || '').replace(/([?&](invite|reset)=)[A-Za-z0-9_-]+/g, '$1[removed]');
 async function sendEmail(u, mail, { force } = {}) {
-  if (!u || !u.email || u.sample || u.demoAccount || (!force && u.emailNotifications === false)) return;
+  if (!u || !u.email || u.sample || u.demoAccount || u.noEmail || (!force && u.emailNotifications === false)) return;
   const url = mail.url || BASE_URL;
   const r = await mailer.send({ to: u.email, subject: mail.subject, title: mail.title || mail.subject, lines: mail.lines || [], button: { label: mail.buttonLabel || 'Open Telecare Grenada', url } });
   db.insert('outbox', { id: db.id('em'), at: Date.now(), uid: u.id, to: u.email, subject: mail.subject, status: r.status, error: r.error || null, preview: redact((mail.lines || []).join(' ') + (mail.url ? ' ' + mail.url : '')) });
@@ -326,6 +338,11 @@ function tell(uid, { title, body = '', link = '', mail, toast = true }) {
   const mine = db.filter('notifications', n => n.uid === uid);
   if (mine.length > 120) mine.slice(0, mine.length - 100).forEach(n => db.remove('notifications', n.id));
   notify(uid, toast ? { type: 'refresh', toast: title } : { type: 'refresh' });
+  if (u.role === 'patient') db.filter('proxies', r => r.ownerId === uid && r.active).forEach(r => {   // family members who manage this patient
+    db.insert('notifications', { id: db.id('nt'), uid: r.proxyId, at: Date.now(), title: u.name.split(' ')[0] + ': ' + title, body, link: '', read: false, forId: uid });
+    notify(r.proxyId, { type: 'refresh', toast: u.name.split(' ')[0] + ': ' + title });
+    if (mail !== false && u.dependantOf) sendEmail(db.get('users', r.proxyId), mail || { subject: 'You have a new notification', lines: ['There is something new for a family member you look after.', 'Sign in to see the details.'] }).catch(() => {});
+  });
   if (mail !== false) sendEmail(u, mail || { subject: 'You have a new notification', lines: ['There is something new for you on Telecare Grenada.', 'Sign in to see the details.'] }).catch(() => {});
 }
 const owners = () => db.filter('users', u => u.role === 'owner' && u.status === 'active').map(u => u.id);
@@ -492,7 +509,7 @@ app.post('/api/logout', (req, res) => {
 });
 app.get('/api/me', auth, (req, res) => {
   const u = req.user, org = orgOf(u);
-  res.json({ user: publicUser(u), gate: gateFor(u), session: { idleMs: IDLE_MS, startedAt: req.session.createdAt, expiresAt: req.session.createdAt + ABSOLUTE_MS },
+  res.json({ user: publicUser(u), actor: req.actor ? { id: req.actor.id, name: req.actor.name } : null, gate: req.actor ? null : gateFor(u), session: { idleMs: IDLE_MS, startedAt: req.session.createdAt, expiresAt: req.session.createdAt + ABSOLUTE_MS },
     org: org ? { id: org.id, name: org.name, status: org.status, reviewNote: org.reviewNote || '', type: u.role === 'pharmacist' ? 'pharmacy' : 'practice' } : null });
 });
 app.post('/api/session/ping', auth, (req, res) => res.json({ ok: true, idleMs: IDLE_MS }));
@@ -514,10 +531,10 @@ app.post('/api/me/email', auth, async (req, res) => {
   if (!(await bcrypt.compare(String(b.password || ''), u.passHash))) { audit(u, 'Failed email change', '', { flag: 'security' }); return res.status(400).json({ error: 'Your password is not right' }); }
   if (email === u.email) return res.status(400).json({ error: 'That is already your email' });
   if (db.userByEmail(email)) return res.status(409).json({ error: 'That email is already used by another account' });
-  const old = u.email;
-  u.email = email; db.save();
+  const old = u.email, hadNoEmail = !!u.noEmail;
+  u.email = email; if (hadNoEmail) { u.noEmail = false; u.emailNotifications = true; } db.save();
   audit(u, 'Changed sign-in email', old + ' to ' + email, { flag: 'security' });
-  sendEmail({ ...u, email: old }, { subject: 'Your Telecare Grenada email was changed', lines: ['The sign-in email for your account was changed to ' + email + '.', 'If this was not you, contact Telecare Grenada immediately.'] }, { force: true }).catch(() => {});
+  if (!hadNoEmail) sendEmail({ ...u, email: old }, { subject: 'Your Telecare Grenada email was changed', lines: ['The sign-in email for your account was changed to ' + email + '.', 'If this was not you, contact Telecare Grenada immediately.'] }, { force: true }).catch(() => {});
   sendEmail(u, { subject: 'Your new sign-in email is confirmed', lines: ['From now on, sign in to Telecare Grenada with ' + email + '.'] }, { force: true }).catch(() => {});
   res.json({ user: publicUser(u) });
 });
@@ -674,6 +691,7 @@ app.get('/api/documents', auth, (req, res) => {
 function canSeeDoc(u, d) {
   if (!d || d.deleted) return false;
   if (d.ownerId === u.id) return true;
+  if (u.role === 'patient' && d.kind === 'patient' && FEAT.canActAs(u, d.ownerId)) return true;   // a parent or family member who manages this patient
   if (d.kind === 'verification') return u.role === 'owner';
   const p = db.get('users', d.ownerId);
   if (u.role === 'clinician') return canAccess(u, p);
@@ -847,7 +865,7 @@ app.get('/api/meta', auth, async (req, res) => {
   const u = req.user;
   const out = { em: REF.EM_CODES, icd: REF.ICD10, pharmacies: pharmacyNames(), insurers: REF.INSURERS, coveragePct: REF.COVERAGE_PCT,
     labs: Object.entries(REF.LAB_TESTS).map(([key, t]) => ({ key, name: t.name })), idleMs: IDLE_MS, emailConfigured: mailer.configured,
-    clinicians: (u.role === 'patient' ? bookableClinicians(u) : (u.role === 'clinician' || u.role === 'admin') ? clinicianIdsOf(u.practiceId).map(id => db.get('users', id)) : []).map(brief),
+    clinicians: (u.role === 'patient' ? bookableClinicians(u) : (u.role === 'clinician' || u.role === 'admin' || u.role === 'nurse') ? clinicianIdsOf(u.practiceId).map(id => db.get('users', id)) : []).map(brief),
     docCategories: u.role === 'patient' ? PATIENT_DOC_CATS : VERIFY_DOC_CATS, iceServers: VIDEO.enabled ? [] : await iceServers(), videoProvider: VIDEO.provider };
   if (u.role === 'clinician') { out.directory = db.filter('users', x => x.role === 'clinician' && x.id !== u.id && activeUser(x)).map(brief); out.fees = feesOf(u); }
   if (u.role === 'patient') { out.primaryClinicianId = u.primaryClinicianId; out.careTeamIds = [...careTeam(u)];
@@ -866,6 +884,7 @@ app.get('/api/summary', auth, (req, res) => {
       balanceDue: +inv.reduce((s, i) => s + (i.patientPortion - i.patientPaid), 0).toFixed(2) });
   }
   if (HOSP.roles.includes(me.role)) return res.json({ unreadNotifications: unreadNotes, ...HOSP.summary(me) });
+  if (me.role === 'ministry') return res.json({ unreadNotifications: unreadNotes, newCases: db.filter('cases', c => c.status === 'reported' && c.reportedAt > Date.now() - 7 * DAY).length });
   if (me.role === 'pharmacist') {
     const open = db.filter('prescriptions', r => r.status === 'sent' && pharmSees(me, r)), orders = new Set(open.map(r => r.orderId));
     return res.json({ unreadNotifications: unreadNotes, openItems: open.length, openOrders: orders.size,
@@ -978,25 +997,35 @@ app.get('/api/patients/:id', auth, STAFF, (req, res) => {
   res.json({ patient: req.user.role === 'admin' ? adminPatient(p) : publicUser(p), careTeam: [...careTeam(p)].map(id => brief(db.get('users', id))) });
 });
 app.get('/api/me/profile', auth, PAT, (req, res) => res.json({ patient: publicUser(req.user), careTeam: [...careTeam(req.user)].map(id => brief(db.get('users', id))) }));
-app.post('/api/patients', auth, STAFF, async (req, res) => {
+/* registering a patient gives them a portal account. Hospital doctors, nurses and admissions staff can do this too.
+   Patients without an email get a sign-in ID (based on their MRN) and a one-time link to set their password. */
+const FEATURES_PARISHES = require('./features').PARISHES;
+const nextMrn = () => 'TG-' + (Math.max(10600, ...db.filter('users', u => u.role === 'patient' && /^TG-\d+$/.test(u.mrn || '')).map(u => Number(u.mrn.slice(3)))) + 1);
+app.post('/api/patients', auth, only('clinician', 'admin', 'nurse'), async (req, res) => {
   const b = req.body || {}, me = req.user;
-  const name = str(b.name, 120), email = str(b.email, 200).toLowerCase();
+  if (me.role === 'nurse' && !HOSP.hospitalOf(me)) return res.status(403).json({ error: 'You do not have access to this' });
+  const name = str(b.name, 120); let email = str(b.email, 200).toLowerCase();
   if (!name) return res.status(400).json({ error: 'Enter the patient\'s full name' });
-  if (!validEmail(email)) return res.status(400).json({ error: 'Enter a valid email address for the patient portal' });
-  if (db.userByEmail(email)) return res.status(409).json({ error: 'That email is already registered' });
+  if (email && !validEmail(email)) return res.status(400).json({ error: 'Check the email address, or leave it empty if the patient has none' });
+  if (email && db.userByEmail(email)) return res.status(409).json({ error: 'That email is already registered' });
+  if (!email && !str(b.phone, 40)) return res.status(400).json({ error: 'Enter an email or a mobile number so the patient can be reached' });
   const clinIds = clinicianIdsOf(me.practiceId);
   const primary = me.role === 'clinician' ? me.id : (clinIds.includes(b.clinicianId) ? b.clinicianId : clinIds[0]);
   if (!primary) return res.status(400).json({ error: 'Your practice has no active doctor' });
-  const user = db.insert('users', { id: db.id('u'), role: 'patient', email, name, passHash: await bcrypt.hash(SEC.newToken(), BCRYPT_COST), createdAt: Date.now(), registeredBy: me.id, status: 'active', emailNotifications: true,
-    mrn: 'TG-' + (10600 + db.filter('users', u => u.role === 'patient').length + 1), dob: str(b.dob, 10), sex: str(b.sex, 20), phone: str(b.phone, 40), address: str(b.address, 160),
-    insurer: REF.INSURERS.includes(b.insurer) ? b.insurer : 'Self-pay', policyNo: str(b.policyNo, 40), primaryClinicianId: primary,
+  const mrn = nextMrn(), noEmail = !email;
+  if (noEmail) email = mrn.toLowerCase().replace('-', '') + '@patients.telecare.gd';   // the sign-in ID for patients without email
+  const user = db.insert('users', { id: db.id('u'), role: 'patient', email, noEmail, name, passHash: await bcrypt.hash(SEC.newToken(), BCRYPT_COST), createdAt: Date.now(), registeredBy: me.id, status: 'active', emailNotifications: !noEmail,
+    mrn, dob: str(b.dob, 10), sex: str(b.sex, 20), phone: str(b.phone, 40), address: str(b.address, 160),
+    insurer: REF.INSURERS.includes(b.insurer) ? b.insurer : 'Self-pay', policyNo: str(b.policyNo, 40), primaryClinicianId: primary, parish: FEATURES_PARISHES.includes(b.parish) ? b.parish : '', nhiNumber: str(b.nhiNumber, 30),
     conditions: [], allergies: [], meds: [], immunizations: [], vitals: [] });
-  try { SAMPLE.forPatient(user); } catch (e) { console.error('sample data:', e.message); }
+  const hosp = HOSP.hospitalOf(me);
+  if (hosp) user.sampleSeeded = true;   // hospital registrations start with a real, empty file (no sample records, now or later)
+  else { try { SAMPLE.forPatient(user); } catch (e) { console.error('sample data:', e.message); } }   // hospital registrations start with a real, empty file
   const link = await inviteUser(user, me, practiceName(me.practiceId));
   audit(me, 'Registered patient', name + ' (' + user.mrn + ')', { patientId: user.id });
   if (me.id !== primary) tell(primary, { title: 'New patient registered: ' + name, link: 'patients', mail: false });
   ping(staffFor(user));
-  res.json({ patient: adminPatient(user), inviteLink: link, emailed: mailer.configured });
+  res.json({ patient: adminPatient(user), inviteLink: link, emailed: mailer.configured && !noEmail, signInId: email, noEmail });
 });
 app.get('/api/patients/:id/chart', auth, CLIN, (req, res) => {
   const p = patientFor(req, res); if (!p) return;
@@ -1056,6 +1085,8 @@ app.patch('/api/patients/:id', auth, (req, res) => {
   ['phone', 'address', 'dob', 'sex', 'emergencyContact'].forEach(f => { if (b[f] != null) patch[f] = str(b[f], 160); });
   if (b.insurer != null && REF.INSURERS.includes(b.insurer)) patch.insurer = b.insurer;
   if (b.policyNo != null) patch.policyNo = str(b.policyNo, 40);
+  if (b.parish != null) patch.parish = FEATURES_PARISHES.includes(b.parish) ? b.parish : '';
+  if (b.nhiNumber != null) patch.nhiNumber = str(b.nhiNumber, 30);
   if (b.preferredPharmacy != null && (b.preferredPharmacy === '' || pharmacyNames().includes(b.preferredPharmacy))) patch.preferredPharmacy = b.preferredPharmacy;
   if (me.role === 'patient' && b.primaryClinicianId && b.primaryClinicianId !== p.primaryClinicianId) {
     const doc = db.get('users', b.primaryClinicianId);
@@ -1110,6 +1141,7 @@ app.post('/api/patients/:id/vitals', auth, CLINICAL_PEOPLE, (req, res) => {
   if ((v.sys == null) !== (v.dia == null)) return res.status(400).json({ error: 'Enter both top and bottom blood pressure numbers' });
   p.vitals = (p.vitals || []).concat(v); db.save();
   audit(req.user, 'Recorded vitals', p.name, { patientId: p.id });
+  FEAT.vitalsAlert(p, v, req.user.role === 'patient' ? null : req.user);
   refreshCare(p);
   res.json({ vital: v });
 });
@@ -1322,6 +1354,7 @@ app.post('/api/appointments/:id/complete', auth, CLIN, (req, res) => {
   const ins = +(visit.amount * pct / 100).toFixed(2), pat = +(total - ins).toFixed(2);
   if (publicDoc(doc)) {   // public hospital: no statement for the visit
     db.update('appointments', a.id, { status: 'done', completedAt: done, emCode: code, dx, note, instructions, followUp, avs, invoiceId: null, signedBy: doc.id });
+    FEAT.onVisitSigned(a, p, doc);
     audit(doc, 'Signed visit', p.name + ', ' + code + ' (public hospital, no charge)', { patientId: p.id });
     tell(p.id, { title: 'Your visit summary is ready', link: 'visits', mail: { subject: 'Your visit summary is ready', lines: ['Your doctor has finished your visit notes.', 'Sign in to read your after-visit summary and instructions.'] } });
     ping(practiceStaff(doc.practiceId));
@@ -1333,6 +1366,7 @@ app.post('/api/appointments/:id/complete', auth, CLIN, (req, res) => {
     claim: self ? { status: 'n/a' } : { status: 'submitted', submittedAt: done, paidAt: null, paidAmount: 0 }
   });
   db.update('appointments', a.id, { status: 'done', completedAt: done, emCode: code, dx, note, instructions, followUp, avs, invoiceId: inv.id, signedBy: doc.id });
+  FEAT.onVisitSigned(a, p, doc);
   audit(doc, 'Signed visit', p.name + ', ' + code + ', ' + money(total), { patientId: p.id });
   tell(p.id, { title: 'Your visit summary is ready', link: 'visits', mail: { subject: 'Your visit summary is ready', lines: ['Your doctor has finished your visit notes.', 'Sign in to read your after-visit summary and instructions.'] } });
   if (pat > 0) tell(p.id, { title: 'New statement: ' + money(pat) + ' due', link: 'billing', mail: { subject: 'You have a new statement', lines: ['A new statement is available for your recent visit.', 'Amount due from you: ' + money(pat) + '.'] }, toast: false });
@@ -1369,6 +1403,9 @@ app.post('/api/appointments/:id/prescriptions', auth, CLIN, (req, res) => {
   const b = req.body || {}; const name = str(b.name, 200);
   if (!name) return res.status(400).json({ error: 'Enter the medication name and strength' });
   const p = db.get('users', a.patientId);
+  const alerts = FEAT.rxAlerts(p, name), major = alerts.filter(z => z.severity === 'major');
+  if (major.length && !b.acknowledged) return res.status(409).json({ error: 'Check the prescribing alerts first', code: 'rx_alerts', alerts });
+  if (alerts.length) audit(req.user, major.length ? 'Overrode prescribing alert' : 'Prescribing alert shown', name + ': ' + alerts.map(z => z.kind).join(', '), { patientId: p.id, flag: major.length ? 'clinical' : null });
   const rx = db.insert('prescriptions', { id: db.id('rx'), orderId: 'ord_' + a.id, appointmentId: a.id, patientId: a.patientId, prescriberId: req.user.id, name,
     directions: str(b.directions, 300) || 'As directed', quantity: str(b.quantity, 60), preferredPharmacy: pharmacyNames().includes(b.pharmacy) ? b.pharmacy : (p.preferredPharmacy || ''),
     source: 'visit', status: 'sent', unavailableAt: [], dispensedBy: null, dispensedPharmacy: null, dispensedAt: null, createdAt: Date.now() });
@@ -1426,6 +1463,7 @@ app.post('/api/pharmacy/items/:id/dispense', auth, PHARM, (req, res) => {
   db.save();
   const p = db.get('users', r.patientId);
   audit(req.user, 'Dispensed', r.name + ' for ' + (p ? p.name : ''), { patientId: r.patientId });
+  FEAT.onDispensed(r, req.user);
   pharmacists(r).forEach(id => notify(id, id === req.user.id ? { type: 'refresh' } : { type: 'refresh', toast: req.user.pharmacy + ' dispensed ' + r.name }));
   tell(r.patientId, { title: r.name + ' was dispensed at ' + req.user.pharmacy, link: 'health/meds', mail: { subject: 'Your medicine was dispensed', lines: ['One of your prescriptions was dispensed at ' + req.user.pharmacy + '.', 'Sign in to see which pharmacy has your other prescriptions.'] } });
   tell(r.prescriberId, { title: r.name + ' dispensed at ' + req.user.pharmacy + ' for ' + (p ? p.name : ''), mail: false, toast: false });
@@ -1650,8 +1688,11 @@ app.get('/api/activity', auth, only('clinician', 'admin', 'pharmacist', 'owner')
 /* ---------------- linking with other EHR systems (HL7 FHIR R4) ---------------- */
 /* ---------------- hospital network: administrator, nurses, IT support (see hospital.js) ---------------- */
 const HOSP = require('./hospital')({ app, db, auth, only, audit, str, bcrypt, BCRYPT_COST, SEC, validEmail, makeLink, revokeSessions, inviteUser, publicUser, avatarUrl,
-  activeUser, ping, tell, mailer, VIDEO, BUILD, DAY, SAMPLE, careTeam, REQUIRE_MFA, IDLE_MS, sendEmail, owners, canAccess, canTreat, patientFor, publicUser, nameOf, SEC, isRestricted, isAttending });
+  activeUser, ping, tell, mailer, VIDEO, BUILD, DAY, SAMPLE, careTeam, REQUIRE_MFA, IDLE_MS, sendEmail, owners, canAccess, canTreat, patientFor, publicUser, nameOf, SEC, isRestricted, isAttending, hooks: { vitals: (...a) => FEAT.vitalsAlert(...a) } });
 const PROC = require('./procedures')({ app, db, auth, only, audit, str, tell, ping, canAccess, canTreat, nameOf, activeUser, DAY, HOSP, isRestricted, isAttending, careTeam });
+const FEAT = require('./features')({ app, db, auth, only, audit, str, tell, ping, notify, canAccess, canTreat, careTeam, nameOf, activeUser, DAY, HOSP, mailer, BASE_URL, SEC, bcrypt, BCRYPT_COST, validEmail,
+  isRestricted, practiceOf, pharmacyOf, clinicianIdsOf, brief, REF, publicUser, nextMrn, inviteUser });
+const WARDS = require('./wards')({ app, db, auth, only, audit, str, tell, ping, canAccess, nameOf, activeUser, DAY, hospitalPatient, isRestricted });
 const FHIR = require('./fhir')({ app, express, db, audit, str, BASE_URL, auth, only, patientFor, canTreat, activeUser, tell, SEC });
 
 /* ======================================================================
@@ -1692,7 +1733,7 @@ wss.on('connection', (ws, req) => {
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (m.type === 'join') {
       const a = db.get('appointments', m.appointmentId);
-      if (!a || !((user.role === 'patient' && a.patientId === user.id) || (user.role === 'clinician' && a.clinicianId === user.id))) {
+      if (!a || !((user.role === 'patient' && (a.patientId === user.id || FEAT.canActAs(user, a.patientId))) || (user.role === 'clinician' && a.clinicianId === user.id))) {
         ws.send(JSON.stringify({ type: 'join_denied', reason: !a ? 'This appointment was not found.' : 'Only this appointment\'s patient and doctor can join its video call. You are signed in as ' + user.name + '.' }));
         return;
       }
@@ -1760,7 +1801,7 @@ function backfillSamples() {
   });
   if (n) console.log('  Sample data added to ' + n + ' existing account' + (n === 1 ? '' : 's'));
 }
-db.ready.then(bootstrapOwner).then(() => HOSP.seed({ passHash: DEMO_HOSPITAL_HASH })).then(() => HOSP.upgrade({ passHash: DEMO_HOSPITAL_HASH, PROC })).then(backfillSamples).then(() => VIDEO.init()).then(() => server.listen(PORT, () => {
+db.ready.then(bootstrapOwner).then(() => HOSP.seed({ passHash: DEMO_HOSPITAL_HASH })).then(() => HOSP.upgrade({ passHash: DEMO_HOSPITAL_HASH, PROC, WARDS, FEAT })).then(backfillSamples).then(() => VIDEO.init()).then(() => server.listen(PORT, () => {
   console.log(`\n  Telecare Grenada running:  ${BASE_URL}`);
   console.log('  Email: ' + (mailer.configured ? 'sending via ' + mailer.provider + ' (' + mailer.from + ')' : 'not configured (emails are recorded in the owner\'s Email log only)'));
   console.log('  Two-step verification required for: ' + REQUIRE_MFA + '\n');

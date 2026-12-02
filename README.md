@@ -185,6 +185,14 @@ doctor marks confidential, can be opened only by the patient's own doctors (prim
 or logged emergency access). Other hospital doctors, nurses and the government pharmacy see the name only, and the
 reason and results of that patient's tests are hidden from them. Every refused attempt is logged.
 
+**Registering patients.** Hospital doctors, nurses and admissions staff can register a patient, who gets their own
+portal account to see their file, results, bookings and tests at any time. With an email, an invitation is emailed.
+Without one, the patient gets a sign-in ID (based on their MRN) and a one-time link to set a password, which staff can
+send by WhatsApp or SMS; they can add an email later. Patients registered at a hospital start with an empty, real file.
+
+**Sample patients by specialty** (`specialties.js`): on the beta, each doctor's sample patients and visits match the
+specialty (children for paediatrics, pregnancy for obstetrics, dialysis for nephrology, and so on).
+
 **Charges.** Doctors at a public hospital do not charge for visits: no fee schedule, no statement when a visit is
 signed, and patients see "No charge (public hospital)" when booking. The hospital administrator sets prices for tests,
 scans and treatment (Charges page, with totals but no patient names). The charge is shown when ordering and booking
@@ -209,6 +217,25 @@ real patients). Demo hospital accounts use `@ghn.telecare.gd` addresses, never r
 password given to the owner separately (only its hash is in the code). Production (`DEMO_DATA=false`) starts with
 no hospital.
 
+## v5.33: better for everyone
+
+| Who | What |
+|---|---|
+| Patients | WhatsApp and SMS reminders (appointments, scans, dialysis, medicines, refills, vaccinations); simple mode and larger text; family accounts (children, or an adult helping a parent); queue position on the day; feedback after visits; vaccination schedule |
+| Doctors | Prescribing alerts (allergies, interactions, pregnancy, children) with stock levels; note templates and dictation; referral letters with PDF; wards, beds and ward rounds; notifiable disease reporting; insurance claim export (FHIR Claim / CSV) |
+| Nurses | Wards and handovers, vaccinations, referral letters, abnormal-reading alerts to the doctor, offline saving of vitals and notes |
+| Government pharmacy | Stock levels, expiry, automatic deduction when dispensing |
+| Ministry of Health | National overview (visits, waits, tests, beds, coverage, stock, satisfaction), notifiable diseases by week and parish, CSV export for regional reporting. Totals only; small numbers hidden |
+| Everyone | Settings (text size, high contrast, reduced motion), Help, a guided tour, skip link and visible focus |
+
+**WhatsApp and SMS:** set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_WHATSAPP_FROM` and/or `TWILIO_SMS_FROM`.
+Without them, messages are recorded in the owner's log (marked "Not sent"). Messages never contain health details.
+WhatsApp needs an approved WhatsApp Business sender and message templates in Twilio; sign Twilio's BAA before
+sending to real patients.
+
+**Offline:** nurses' vitals, notes, check-ins and vaccinations are kept on the device when there is no connection
+and sent when it returns. They are cleared once sent. Use only on devices the health centre controls.
+
 ## Project layout
 
 ```
@@ -216,6 +243,9 @@ telecare-platform/
 ├── server.js       API, access control, verification, notifications, files, WebSockets, video signalling
 ├── mailer.js       privacy-safe email (Brevo API or SMTP)
 ├── video.js        video providers: LiveKit access passes, Daily rooms and tokens
+├── features.js     reminders, family, alerts, letters, notifiable diseases, Ministry, stock, vaccines, claims
+├── wards.js        wards, beds, admissions, handovers
+├── specialties.js  beta sample patients and visits for each specialty
 ├── procedures.js   tests, scans and procedures: catalogue, free times, orders, reports
 ├── demo-scans/     synthetic demo scan images for the beta (not real patients)
 ├── hospital.js     hospital network: administrator, nurses, IT support, facilities and partners
@@ -233,6 +263,7 @@ telecare-platform/
     ├── index.html, styles.css
     ├── app.js      patient portal, clinician workspace, front desk, pharmacy, video
     ├── hospital.js hospital administrator, nurse, admissions and IT support workspaces
+    ├── extras.js   settings, family, wards, letters, Ministry dashboard, stock, help, offline
     ├── care.js     tests and scans, full record for nurses and the government pharmacy, problem reports
     ├── portal.js   sign-in and registration, verification, owner console, profiles, documents, files, fees, staff
     └── manifest.webmanifest, sw.js, icons/   installable app

@@ -360,12 +360,14 @@ module.exports = function hospital(x) {
     const p = nursePatient(req, res); if (!p) return;
     const n = (v, lo, hi) => { const z = Number(v); return v !== '' && v != null && Number.isFinite(z) && z >= lo && z <= hi ? z : null; };
     const b = req.body || {};
-    const v = { id: db.id('c'), at: Date.now(), sys: n(b.sys, 60, 260), dia: n(b.dia, 30, 160), hr: n(b.hr, 25, 220), weight: n(b.weight, 2, 400), glucose: n(b.glucose, 1, 40),
+    const offAt = Number(b.offlineAt), at = offAt && offAt < Date.now() && offAt > Date.now() - 3 * DAY ? offAt : Date.now();   // saved offline at a medical station
+    const v = { id: db.id('c'), at, sys: n(b.sys, 60, 260), dia: n(b.dia, 30, 160), hr: n(b.hr, 25, 220), weight: n(b.weight, 2, 400), glucose: n(b.glucose, 1, 40),
       spo2: n(b.spo2, 50, 100), temp: n(b.temp, 30, 45), rr: n(b.rr, 4, 60), source: 'nurse', by: req.user.id, byName: req.user.name };
     if ([v.sys, v.dia, v.hr, v.weight, v.glucose, v.spo2, v.temp, v.rr].every(z => z == null)) return res.status(400).json({ error: 'Enter at least one reading' });
     if ((v.sys == null) !== (v.dia == null)) return res.status(400).json({ error: 'Enter both top and bottom blood pressure numbers' });
     p.vitals = (p.vitals || []).concat(v); db.save();
     audit(req.user, 'Recorded vitals', p.name, { patientId: p.id });
+    if (x.hooks && x.hooks.vitals) x.hooks.vitals(p, v, req.user);
     ping(p.id, [...careTeam(p)]);
     res.json({ vital: v });
   });
@@ -373,7 +375,7 @@ module.exports = function hospital(x) {
     const p = nursePatient(req, res); if (!p) return;
     const text = str((req.body || {}).text, 3000), kind = ['Observation', 'Care given', 'Handover', 'Concern for doctor'].includes(req.body.kind) ? req.body.kind : 'Observation';
     if (!text) return res.status(400).json({ error: 'Write the note first' });
-    const note = db.insert('nursenotes', { id: db.id('nn'), patientId: p.id, hospitalId: req.hospital.id, by: req.user.id, byName: req.user.name, facility: facilityName(req.user.facilityId), kind, text, at: Date.now() });
+    const note = db.insert('nursenotes', { id: db.id('nn'), patientId: p.id, hospitalId: req.hospital.id, by: req.user.id, byName: req.user.name, facility: facilityName(req.user.facilityId), kind, text, at: (Number(req.body.offlineAt) > Date.now() - 3 * DAY && Number(req.body.offlineAt) < Date.now()) ? Number(req.body.offlineAt) : Date.now() });
     audit(req.user, 'Added nursing note', p.name, { patientId: p.id });
     if (kind === 'Concern for doctor' && p.primaryClinicianId) tell(p.primaryClinicianId, { title: 'Nurse concern about ' + p.name, body: 'From ' + req.user.name + '. Open the chart to read it.', link: 'chart/' + p.id, mail: false });
     ping([...careTeam(p)]);
@@ -466,7 +468,7 @@ module.exports = function hospital(x) {
       c.stations.forEach(s => { const [nm, parish] = Array.isArray(s) ? s : [s, c.parish]; add({ kind: 'medical_station', name: nm + ' Medical Station', location: nm, parish, parentId: centre.id, services: 'Nurse-led clinics, immunisation, home visits' }); });
     });
     NETWORK.partners.forEach(x => add({ key: x.key, kind: 'partner', ownership: 'private', name: x.name, location: x.location, parish: x.parish, services: x.services }));
-    h.facilityId = F.gh.id;
+    h.facilityId = F.gh.id; h.sampleVersion = 2;
     const person = (role, o) => db.insert('users', { id: db.id('u'), role, practiceId: h.id, status: 'active', demoAccount: true, emailNotifications: false, passHash, createdAt: at(29), ...o });
     const A = person('hospadmin', { name: 'Carla Antoine', email: 'hospital.admin@ghn.telecare.gd', title: 'Hospital Administrator', facilityId: F.gh.id });
     h.ownerId = A.id;
@@ -503,10 +505,76 @@ module.exports = function hospital(x) {
     ['rad', 'Dr. Terrence Buckmire', 'dr.buckmire', 'Radiology', 'Consultant Radiologist', 'gh'],
     ['fm', 'Dr. Jerome Hypolite', 'dr.hypolite', 'Family Medicine', 'District Medical Officer', 'prh']
   ];
-  async function upgrade({ passHash, PROC }) {
+  async function regenerateSamples(h) {
+    const doctors = db.filter('users', u => u.role === 'clinician' && u.practiceId === h.id);
+    const ids = new Set(db.filter('users', p => p.role === 'patient' && p.sample && doctors.some(d => d.id === p.primaryClinicianId)).map(p => p.id));
+    for (const c of ['appointments', 'invoices', 'prescriptions', 'labs', 'threads', 'refills', 'procedures', 'nursenotes', 'referrals', 'notifications']) db.filter(c, r => ids.has(r.patientId) || ids.has(r.uid)).forEach(r => db.remove(c, r.id));
+    for (const d of db.filter('documents', d => ids.has(d.ownerId))) { try { await db.delBlob(d.id); } catch {} db.remove('documents', d.id); }
+    ids.forEach(id => db.remove('users', id));
+    doctors.filter(d => !/radiolog/i.test(d.specialty || '')).forEach(d => { d.sampleSeeded = false; try { SAMPLE.forDoctor(d); } catch (e) { console.error('hospital sample data:', e.message); } });
+    console.log('  Demo hospital: sample patients now match each doctor\'s specialty (' + ids.size + ' old sample patients replaced).');
+  }
+  /* v5.33 demo: wards and inpatients, government pharmacy stock, notifiable disease history for the Ministry dashboard,
+     children's vaccinations, feedback, a referral letter and a Ministry of Health account. Each part runs once. */
+  function extrasDemo(h, { passHash, WARDS, FEAT, F, docs, mail, person }) {
+    WARDS.demo(h, key => F(key === 'mtgay' ? 'mtgay' : key));
+    const ph = govPharmacy(h);
+    if (ph && !db.find('stock', z => z.pharmacyId === ph.id)) {
+      const soon = n => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+      [['Amlodipine', '5 mg', 2400, 500, soon(400)], ['Metformin', '500 mg', 5200, 1000, soon(300)], ['Losartan', '50 mg', 900, 400, soon(250)], ['Atorvastatin', '20 mg', 1500, 300, soon(500)],
+       ['Furosemide', '40 mg', 180, 200, soon(200)], ['Bisoprolol', '5 mg', 640, 200, soon(380)], ['Salbutamol inhaler', '100 mcg', 35, 40, soon(220)], ['Beclometasone inhaler', '100 mcg', 60, 20, soon(300)],
+       ['Amoxicillin', '500 mg', 0, 300, soon(150)], ['Amoxicillin suspension', '250 mg/5 mL', 24, 20, soon(40)], ['Phenoxymethylpenicillin', '500 mg', 400, 200, soon(200)], ['Paracetamol', '500 mg', 12000, 2000, soon(700)],
+       ['Ibuprofen', '400 mg', 3000, 500, soon(45)], ['Sertraline', '50 mg', 300, 120, soon(330)], ['Escitalopram', '10 mg', 90, 60, soon(280)], ['Ferrous sulphate', '200 mg', 2000, 400, soon(500)],
+       ['Folic acid', '400 mcg', 1500, 300, soon(600)], ['Ondansetron', '4 mg', 120, 60, soon(90)], ['Hydrocortisone cream', '1%', 25, 15, soon(180)], ['Calcium carbonate', '500 mg', 3000, 600, soon(400)],
+       ['Dolutegravir/lamivudine/tenofovir', '50/300/300 mg', 270, 90, soon(260)], ['Timolol eye drops', '0.5%', 8, 10, soon(120)], ['Tranexamic acid', '500 mg', 200, 100, soon(300)], ['Insulin glargine', '100 units/mL', 30, 20, soon(30)]]
+        .forEach(([name, strength, qty, reorder, expiry]) => db.insert('stock', { id: db.id('st'), pharmacyId: ph.id, name, strength, form: /inhaler|cream|drops|suspension|insulin/i.test(name) ? 'item' : 'tablets', unit: /inhaler|cream|drops|suspension|insulin/i.test(name) ? 'items' : 'tablets', qty, reorder, expiry, updatedAt: Date.now(), log: [], demo: true }));
+    }
+    if (!db.find('cases', c => c.demo)) {   // historical reports so the Ministry dashboard has trends to show (marked demo)
+      const weights = { 'St. George': 38, 'St. Andrew': 24, 'St. David': 11, 'St. John': 8, 'St. Mark': 4, 'St. Patrick': 10, 'Carriacou': 4, 'Petite Martinique': 1 };
+      const pickParish = () => { let r = Math.random() * 100; for (const [k, w] of Object.entries(weights)) { r -= w; if (r <= 0) return k; } return 'St. George'; };
+      const groups = ['0-4', '5-14', '15-24', '25-44', '45-64', '65+'], N = FEAT.NOTIFIABLE;
+      const plan = { dengue: w => w >= 8 ? 6 + (w - 8) * 4 : 2 + (w % 3), ili: w => 5 + (w % 4), gastro: w => 3 + (w % 3), lepto: w => w % 5 === 0 ? 1 : 0, covid: w => w < 4 ? 2 : 1, typhoid: w => w === 6 ? 1 : 0 };
+      for (let wk = 0; wk < 12; wk++) for (const [key, f] of Object.entries(plan)) {
+        const n = f(wk), cond = N.find(z => z.key === key);
+        for (let i = 0; i < n; i++) {
+          const t = Date.now() - (11 - wk) * 7 * DAY - Math.floor(Math.random() * 6 * DAY);
+          db.insert('cases', { id: db.id('cs'), patientId: null, condition: key, conditionName: cond.name, code: cond.code, onset: new Date(t - 2 * DAY).toISOString().slice(0, 10), reportedAt: t, reportedBy: null,
+            reporter: 'District surveillance (demo)', where: pickParish() + ' health district', parish: pickParish(), ageGroup: groups[Math.floor(Math.random() * groups.length)], sex: Math.random() < 0.5 ? 'Female' : 'Male',
+            status: t < Date.now() - 21 * DAY ? 'confirmed' : 'reported', source: 'demo', demo: true });
+        }
+      }
+    }
+    /* children: vaccinations given on time, with one child overdue for MMR so the reminder can be shown */
+    const kids = db.filter('users', p => p.role === 'patient' && p.sample && p.dob && FEAT.ageYears(p.dob) < 18 && !p.vaxDemo);
+    kids.forEach((p, i) => {
+      p.vaxDemo = true; const ageM = (Date.now() - new Date(p.dob)) / (30.44 * DAY);
+      p.immunizations = (p.immunizations || []).filter(z => !/influenza|tetanus/i.test(z.name));
+      FEAT.VACCINES.forEach(v => v.doses.forEach(m => { if (m <= ageM && !(i === 0 && v.key === 'mmr' && m === 18)) p.immunizations.push({ id: db.id('c'), name: v.name, date: new Date(new Date(p.dob).getTime() + m * 30.44 * DAY).toISOString().slice(0, 10), facility: 'Melville Street Health Centre' }); }));
+    });
+    if (!db.find('feedback', f => f.demo)) {
+      const comments = ['Very kind and explained everything clearly.', 'Waited a long time at the hospital, but the doctor was good.', 'Video call worked well, saved me the trip from Sauteurs.', 'Nurse was very helpful.',
+        'The X-ray was quick.', 'Could not hear the doctor at first, then it was fine.', 'Excellent care for my son.', 'Booking was easy.', '', '', ''];
+      db.filter('appointments', a => a.sample && a.status === 'done' && db.get('users', a.clinicianId) && db.get('users', a.clinicianId).practiceId === h.id).slice(0, 40).forEach((a, i) => {
+        const r = i % 9 === 4 ? 3 : i % 13 === 7 ? 2 : i % 3 ? 5 : 4;
+        db.insert('feedback', { id: db.id('fb'), patientId: a.patientId, kind: 'visit', refId: a.id, clinicianId: a.clinicianId, practiceId: h.id, rating: r, comment: comments[i % comments.length], at: (a.completedAt || Date.now()) + 36e5, demo: true });
+      });
+    }
+    if (!db.find('letters', l => l.demo) && docs.fm && docs.cardio) {
+      const p = db.find('users', z => z.role === 'patient' && z.sample && z.primaryClinicianId === docs.fm.id);
+      if (p) {
+        db.insert('letters', { id: db.id('lt'), patientId: p.id, fromId: docs.fm.id, toId: docs.cardio.id, toFacilityId: docs.cardio.facilityId, urgency: 'soon', reason: 'Breathless on exertion for 3 weeks with ankle swelling. ECG at Princess Royal shows atrial fibrillation, rate 96. Please assess and advise on anticoagulation.',
+          question: 'Is an echocardiogram needed before starting anticoagulation?', status: 'sent', createdAt: Date.now() - 2 * DAY, demo: true,
+          snapshot: { problems: (p.conditions || []).map(c => c.name), meds: (p.meds || []).map(m => m.name + ' ' + (m.dose || '')), allergies: (p.allergies || []).map(a => a.name), vitals: '' } });
+        if (!db.find('referrals', g => g.patientId === p.id && g.clinicianId === docs.cardio.id)) db.insert('referrals', { id: db.id('ref'), type: 'referral', patientId: p.id, clinicianId: docs.cardio.id, fromId: docs.fm.id, reason: 'Referral letter', active: true, createdAt: Date.now() - 2 * DAY, expiresAt: null });
+      }
+    }
+    if (!db.userByEmail(mail('ministry'))) db.insert('users', { id: db.id('u'), role: 'ministry', name: 'Dr. Andrea Celestine', email: mail('ministry'), title: 'Epidemiologist, Ministry of Health (demo)', status: 'active', demoAccount: true, emailNotifications: false, passHash, createdAt: Date.now() - 20 * DAY });
+  }
+
+  async function upgrade({ passHash, PROC, WARDS, FEAT }) {
     const h = db.find('practices', p => p.network === 'grenada-public');
     if (!db.demo || !h) return;
-    const F = n => db.find('facilities', f => f.networkId === h.id && (n === 'gh' ? f.main : n === 'pah' ? /Princess Alice/.test(f.name) : n === 'prh' ? /Princess Royal/.test(f.name) : n === 'melville' ? /Melville/.test(f.name) : false)) || db.find('facilities', f => f.networkId === h.id && f.main);
+    const F = n => db.find('facilities', f => f.networkId === h.id && (n === 'gh' ? f.main : n === 'pah' ? /Princess Alice/.test(f.name) : n === 'prh' ? /Princess Royal/.test(f.name) : n === 'melville' ? /Melville/.test(f.name) : n === 'mtgay' ? /Mt\. Gay/.test(f.name) : false)) || db.find('facilities', f => f.networkId === h.id && f.main);
     const admin = db.get('users', h.ownerId), mail = n => n + '@ghn.telecare.gd';
     const person = (role, o) => db.insert('users', { id: db.id('u'), role, practiceId: h.id, status: 'active', demoAccount: true, emailNotifications: false, passHash, createdAt: Date.now() - 20 * DAY, createdBy: admin && admin.id, ...o });
     let added = 0;
@@ -524,6 +592,8 @@ module.exports = function hospital(x) {
       h.chargesNote = 'Demo prices. Children, pensioners and exempt patients can be marked as waived at the desk.'; }
     db.filter('invoices', i => i.practiceId === h.id).forEach(i => db.remove('invoices', i.id));   // public hospital: no visit statements
     db.filter('appointments', a => a.invoiceId && !db.get('invoices', a.invoiceId)).forEach(a => { a.invoiceId = null; });
+    /* v5.32: sample patients match each doctor's specialty. Older demo data is replaced once (sample records only). */
+    if (h.sampleVersion !== 2) { await regenerateSamples(h); h.sampleVersion = 2; }
     PROC.demoBookings(h, docs);
     PROC.applyCharges(h);
     /* demo: one patient with HIV, so the restricted-record rule can be shown */
@@ -535,6 +605,7 @@ module.exports = function hospital(x) {
     }
     try { if (await PROC.demoScans(h, docs)) console.log('  Demo scan images added to 5 completed tests.'); } catch (e) { console.error('demo scans:', e.message); }
     PROC.applyCharges(h);
+    if (WARDS && FEAT) extrasDemo(h, { passHash, WARDS, FEAT, F, docs, mail, person });
     db.save();
     if (added) console.log('  Demo hospital network: added ' + added + ' accounts (specialists and the government pharmacy).');
   }

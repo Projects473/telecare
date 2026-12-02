@@ -287,7 +287,7 @@ async function verificationGate(cardEl, signOutBtn) {
 NAV.owner = [
   { g: 'Platform' }, { r: 'dashboard', l: 'Overview', i: 'grid' }, { r: 'applications', l: 'Applications', i: 'badge', b: 'pending' }, { r: 'providers', l: 'Doctors & pharmacies', i: 'users' }, { r: 'users', l: 'All users', i: 'user' },
   { r: 'connections', l: 'Connected systems', i: 'link' },
-  { g: 'Oversight' }, { r: 'emails', l: 'Email log', i: 'mail' }, { r: 'activity', l: 'Activity log', i: 'clock' }, { r: 'notifications', l: 'Notifications', i: 'bell', b: 'unreadNotifications' },
+  { g: 'Oversight' }, { r: 'emails', l: 'Message log', i: 'mail' }, { r: 'activity', l: 'Activity log', i: 'clock' }, { r: 'notifications', l: 'Notifications', i: 'bell', b: 'unreadNotifications' },
   { g: 'Account' }, { r: 'profile', l: 'Profile', i: 'user' }, { r: 'security', l: 'Security', i: 'shield' }];
 (function extendNav() {
   const ins = (list, after, items) => { const i = list.findIndex(n => n.r === after); list.splice(i + 1, 0, ...items); };
@@ -707,7 +707,7 @@ OV.emails = async () => {
     : h(`<div class="callout warn" style="margin-bottom:16px">${ic('mail', 18)}<div><b>Email is not set up yet</b>, so messages are recorded here but not delivered. Add <code>BREVO_API_KEY</code> and <code>MAIL_FROM</code> in Render (recommended on Render's free plan, which blocks SMTP), or the <code>SMTP_</code> settings on a paid plan, then redeploy. Sign-in links are hidden in this log.</div></div>`);
   const st = s => ({ sent: '<span class="pill good">Sent</span>', not_configured: '<span class="pill neutral">Not sent</span>', failed: '<span class="pill crit">Failed</span>' }[s] || esc(s));
   const t = h(`<div class="card"><div class="table-wrap"><table class="t"><thead><tr><th>When</th><th>To</th><th>Subject</th><th>Status</th></tr></thead><tbody>${emails.map(e => `<tr><td class="tnum small">${fmtDT(e.at)}</td><td><b>${esc(e.toName)}</b><div class="small faint">${esc(e.to)}</div></td><td>${esc(e.subject)}<div class="small faint">${esc(e.preview || '').slice(0, 140)}</div></td><td>${st(e.status)}${e.error ? `<div class="small faint">${esc(e.error)}</div>` : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No emails yet</td></tr>'}</tbody></table></div></div>`);
-  return wrap(pageHead('Oversight', 'Email log', 'Every email the platform sends: bookings, messages, results, prescriptions, approvals and security alerts.'), banner, t);
+  return wrap(pageHead('Oversight', 'Message log', 'Every email, WhatsApp and SMS the platform sends: bookings, reminders, messages, results, prescriptions, approvals and security alerts.'), banner, t);
 };
 OV.users = async () => {
   const { users, total } = await api('/owner/users');

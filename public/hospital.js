@@ -227,7 +227,7 @@ NV.patients = async () => {
     if (!tb.children.length) tb.append(h('<tr><td colspan="4" class="muted">No patients match.</td></tr>'));
   };
   search.oninput = () => draw(search.value.trim()); draw('');
-  return wrap(pageHead('Nursing', 'Patients', 'Patients under the care of the hospital\'s doctors.', [search]), t);
+  return wrap(pageHead('Nursing', 'Patients', 'Patients under the care of the hospital\'s doctors.', [search, btn('Register patient', 'btn-primary', () => registerPatientDialog(p => go('patient/' + p.id)), 'plus')]), t);
 };
 NV.patient = async pid => {
   const C = await api('/hospital/nurse/patients/' + pid), p = C.patient;
