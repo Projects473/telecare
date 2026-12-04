@@ -31,10 +31,7 @@ const REPORTED = ['Imaging', 'Heart', 'Procedures'];   // a doctor writes the re
 const GRENADA_UTC_OFFSET_H = 4;                         // Grenada is UTC-4 all year (no daylight saving)
 
 module.exports = function procedures(x) {
-  const { app, db, auth, only, audit, str, tell, ping, canAccess, canTreat, nameOf, activeUser, DAY, isRestricted, isAttending } = x;
-  /* the hospital's price for a test (EC$); 0 means no charge */
-  const chargeFor = (f, code) => { const h = f && db.get('practices', f.networkId); return h && h.charges ? Number(h.charges[code]) || 0 : 0; };
-  const money = n => 'EC$' + Number(n || 0).toFixed(2);
+  const { app, db, auth, only, audit, str, tell, ping, canAccess, canTreat, nameOf, activeUser, DAY } = x;
 
   const fac = id => id ? db.get('facilities', id) : null;
   const hospitalIdOf = u => { const p = u && u.practiceId && db.get('practices', u.practiceId); return p && p.kind === 'hospital' ? p.id : null; };
@@ -70,14 +67,10 @@ module.exports = function procedures(x) {
   const hospitalWorker = (u, p, roles) => roles.includes(u.role) && hospitalIdOf(u) && hospitalIdOf(u) === p.hospitalId;
   function view(p, u) {
     const s = SVC[p.service] || { name: p.service, cat: '' }, f = fac(p.facilityId) || {}, pt = db.get('users', p.patientId) || {};
-    const forPatient = u && u.role === 'patient';
-    /* restricted records (e.g. HIV): only the patient and their own doctors see why a test was done and what it found */
-    const hidden = isRestricted(pt) && !(u && (forPatient || p.orderedBy === u.id || isAttending(u, pt)));
-    const desk = (u && u.role === 'admin') || hidden;   // admissions staff book; they do not see results
-    return { restricted: hidden, id: p.id, orderId: p.orderId, service: p.service, name: s.name, cat: s.cat, minutes: s.minutes, prep: s.prep, series: !!s.series, needsReport: REPORTED.includes(s.cat),
+    const forPatient = u && u.role === 'patient', desk = u && u.role === 'admin';   // admissions staff book; they do not see results
+    return { id: p.id, orderId: p.orderId, service: p.service, name: s.name, cat: s.cat, minutes: s.minutes, prep: s.prep, series: !!s.series, needsReport: REPORTED.includes(s.cat),
       facilityId: p.facilityId, facility: f.name || '', facilityLocation: f.location || '', patientId: p.patientId, patientName: pt.name, mrn: pt.mrn || '',
-      orderedBy: p.orderedBy, orderedByName: p.orderedBy ? nameOf(p.orderedBy) : '', referredBy: p.referredBy || '', indication: hidden ? '' : (p.indication || ''), priority: p.priority || 'routine',
-      charge: p.charge || 0, payment: p.payment || 'none', paidAt: p.paidAt || null, receipt: p.receipt || '', waivedReason: p.waivedReason || '',
+      orderedBy: p.orderedBy, orderedByName: p.orderedBy ? nameOf(p.orderedBy) : '', referredBy: p.referredBy || '', indication: p.indication || '', priority: p.priority || 'routine',
       status: p.status, start: p.start || null, sessionNo: p.sessionNo || null, sessions: p.sessions || null, createdAt: p.createdAt,
       report: desk ? '' : (p.report || ''), reportedByName: p.reportedBy ? nameOf(p.reportedBy) : '', reportedAt: p.reportedAt || null, sessionNotes: forPatient || desk ? '' : (p.sessionNotes || ''),
       completedAt: p.completedAt || null, cancelReason: p.cancelReason || '',
@@ -94,7 +87,7 @@ module.exports = function procedures(x) {
   /* ---------------- catalogue and free times ---------------- */
   app.get('/api/procedures/catalog', auth, (req, res) => {
     res.json({ services: SERVICES.map(s => ({ code: s.code, name: s.name, cat: s.cat, minutes: s.minutes, prep: s.prep, series: !!s.series })),
-      facilities: db.filter('facilities', f => f.linked !== false && f.kind !== 'partner' && (f.offers || []).length).map(f => ({ id: f.id, name: f.name, kind: f.kind, parish: f.parish || '', offers: f.offers, charges: Object.fromEntries((f.offers || []).map(c => [c, chargeFor(f, c)])) })) });
+      facilities: db.filter('facilities', f => f.linked !== false && f.kind !== 'partner' && (f.offers || []).length).map(f => ({ id: f.id, name: f.name, kind: f.kind, parish: f.parish || '', offers: f.offers })) });
   });
   app.get('/api/procedures/slots', auth, (req, res) => {
     const f = fac(req.query.facilityId), code = req.query.service, day = /^\d{4}-\d{2}-\d{2}$/.test(req.query.day || '') ? req.query.day : dayOf(Date.now());
@@ -135,7 +128,7 @@ module.exports = function procedures(x) {
     const sessions = svc.series ? Math.min(Math.max(parseInt(b.sessions, 10) || 1, 1), 36) : 1;
     const p = db.insert('procedures', { id: db.id('px'), orderId: db.id('pxo'), patientId: pt.id, service: svc.code, facilityId: f.id, hospitalId: f.networkId,
       orderedBy: u.role === 'clinician' ? u.id : null, referredBy, indication, priority: b.priority === 'urgent' ? 'urgent' : 'routine', sessions, sessionNo: svc.series ? 1 : null,
-      status: 'requested', start: null, createdAt: Date.now(), createdBy: u.id, charge: chargeFor(f, svc.code), payment: chargeFor(f, svc.code) > 0 ? 'unpaid' : 'none' });
+      status: 'requested', start: null, createdAt: Date.now(), createdBy: u.id });
     audit(u, u.role === 'clinician' ? 'Ordered ' + svc.name : 'Booked ' + svc.name + ' from a referral', pt.name + ' at ' + f.name, { patientId: pt.id });
     let start = Number(b.start);
     if (start) { const r = schedule(p, start, u, { repeat: b.repeat }); if (r.error) { db.remove('procedures', p.id); return res.status(400).json(r); } }
@@ -221,31 +214,6 @@ module.exports = function procedures(x) {
     res.status(400).json({ error: 'Unknown status' });
   });
 
-  /* payment at the hospital desk (admissions): paid with a receipt number, or waived with a reason */
-  app.post('/api/procedures/:id/payment', auth, only('admin'), (req, res) => {
-    const p = load(req, res); if (!p) return;
-    if (!hospitalWorker(req.user, p, ['admin'])) return res.status(403).json({ error: 'Only this hospital\'s admissions staff take payments' });
-    if (!(p.charge > 0)) return res.status(400).json({ error: 'There is no charge for this' });
-    const b = req.body || {}, pt = db.get('users', p.patientId), svc = SVC[p.service];
-    if (b.status === 'paid') { const receipt = str(b.receipt, 40); if (!receipt) return res.status(400).json({ error: 'Enter the receipt number' });
-      Object.assign(p, { payment: 'paid', paidAt: Date.now(), paidBy: req.user.id, receipt, payMethod: ['Cash', 'Card', 'Cheque', 'Other'].includes(b.method) ? b.method : 'Cash', waivedReason: '' }); }
-    else if (b.status === 'waived') { const why = str(b.reason, 200); if (!why) return res.status(400).json({ error: 'Enter why the charge is waived' });
-      Object.assign(p, { payment: 'waived', paidAt: Date.now(), paidBy: req.user.id, waivedReason: why, receipt: '' }); }
-    else if (b.status === 'unpaid') Object.assign(p, { payment: 'unpaid', paidAt: null, receipt: '', waivedReason: '' });
-    else return res.status(400).json({ error: 'Choose paid or waived' });
-    db.save();
-    audit(req.user, p.payment === 'paid' ? 'Took payment for ' + svc.name : p.payment === 'waived' ? 'Waived charge for ' + svc.name : 'Reopened charge for ' + svc.name, pt.name + ', ' + money(p.charge) + (p.receipt ? ', receipt ' + p.receipt : ''), { patientId: pt.id });
-    ping(pt.id); res.json({ procedure: view(p, req.user) });
-  });
-  /* demo: prices on the demo bookings */
-  function applyCharges(h) {
-    db.filter('procedures', p => p.hospitalId === h.id && p.charge == null).forEach(p => {
-      p.charge = chargeFor(fac(p.facilityId), p.service); p.payment = p.charge > 0 ? (p.status === 'done' ? 'paid' : 'unpaid') : 'none';
-      if (p.payment === 'paid') { p.paidAt = p.start || Date.now(); p.receipt = 'GH-' + (40000 + Math.floor(Math.random() * 9999)); p.payMethod = 'Cash'; }
-    });
-    db.save();
-  }
-
   /* for the patient file and its PDF */
   function forFile(pt, isPatient) {
     return db.filter('procedures', p => p.patientId === pt.id && p.status !== 'cancelled').sort((a, b) => (b.start || b.createdAt) - (a.start || a.createdAt)).map(p => view(p, isPatient ? { role: 'patient' } : null));
@@ -265,16 +233,16 @@ module.exports = function procedures(x) {
     return DEFAULT_OFFERS[f.kind] || [];
   }
   function demoBookings(h, docs) {
-    if (db.find('procedures', p => p.hospitalId === h.id && p.demo)) return;
+    if (db.find('procedures', p => p.hospitalId === h.id)) return;
     const main = db.find('facilities', f => f.networkId === h.id && f.main); if (!main) return;
     const ptOf = d => d && db.find('users', p => p.role === 'patient' && p.primaryClinicianId === d.id);
     const nextDay = n => { let d = Date.now(), k = 0; while (k < n) { d += DAY; if (![0, 6].includes(weekday(dayOf(d)))) k++; } return dayOf(d); };
     const today = dayOf(Date.now()), base = { facilityId: main.id, hospitalId: h.id, createdAt: Date.now() - 2 * DAY, priority: 'routine', createdBy: (docs.ed || {}).id };
-    const add = o => db.insert('procedures', { id: db.id('px'), orderId: db.id('pxo'), sessionNo: null, sessions: 1, demo: true, ...base, ...o });
+    const add = o => db.insert('procedures', { id: db.id('px'), orderId: db.id('pxo'), sessionNo: null, sessions: 1, ...base, ...o });
     const ed = ptOf(docs.ed), card = ptOf(docs.cardio), ob = ptOf(docs.ob), neph = ptOf(docs.neph), ortho = ptOf(docs.ortho);
-    if (ed) add({ patientId: ed.id, service: 'xray', orderedBy: docs.ed.id, indication: 'Deep cut to the hand from a cutlass. Exclude a foreign body or fracture.', priority: 'urgent', status: 'requested', start: null });
+    if (ed) add({ patientId: ed.id, service: 'xray', orderedBy: docs.ed.id, indication: 'Fall onto outstretched hand. Pain over the wrist. Exclude a fracture.', priority: 'urgent', status: 'requested', start: null });
     if (card) add({ patientId: card.id, service: 'echo', orderedBy: docs.cardio.id, indication: 'Breathless on exertion. Assess heart function.', status: 'scheduled', start: at(nextDay(2), 10) });
-    if (ob) add({ patientId: ob.id, service: 'us', orderedBy: docs.ob.id, indication: 'Repeat scan: the placenta was low-lying on the first scan.', status: 'scheduled', start: at(nextDay(1), 9) });
+    if (ob) add({ patientId: ob.id, service: 'us', orderedBy: docs.ob.id, indication: 'Dating scan, about 12 weeks pregnant.', status: 'scheduled', start: at(nextDay(1), 9) });
     if (ortho) add({ patientId: ortho.id, service: 'mri', orderedBy: docs.ortho.id, indication: 'Knee locking after a twisting injury. Possible meniscal tear.', status: 'done', start: Date.now() - 6 * DAY, completedAt: Date.now() - 6 * DAY,
       report: 'Demo report. Tear of the posterior horn of the medial meniscus. No fracture. Small joint effusion.', reportedBy: (docs.rad || docs.ortho).id, reportedAt: Date.now() - 6 * DAY });
     if (neph) {
@@ -301,21 +269,21 @@ module.exports = function procedures(x) {
       if (!pt || !orderedBy) return;
       const t = Date.now() - daysAgo * DAY, images = [];
       for (const [file, label] of scans) images.push(await attach(pt, file, label, service === 'ecg' ? orderedBy : rad, t));
-      db.insert('procedures', { id: db.id('px'), orderId: db.id('pxo'), demo: true, patientId: pt.id, service, facilityId: main.id, hospitalId: h.id, orderedBy: orderedBy.id, referredBy: '', indication, priority: 'routine',
+      db.insert('procedures', { id: db.id('px'), orderId: db.id('pxo'), patientId: pt.id, service, facilityId: main.id, hospitalId: h.id, orderedBy: orderedBy.id, referredBy: '', indication, priority: 'routine',
         sessions: 1, sessionNo: null, status: 'done', start: t, completedAt: t + 36e5, completedBy: (service === 'ecg' ? orderedBy : rad).id, report, reportedBy: (service === 'ecg' ? orderedBy : rad).id, reportedAt: t + 36e5,
         images, createdAt: t - 2 * DAY, createdBy: orderedBy.id });
     };
     const ed = pts(docs.ed), card = pts(docs.cardio), ob = pts(docs.ob);
-    await done(card[0], 'xray', docs.cardio, 3, 'Breathless with swollen ankles. Check for fluid on the lungs.', 'Demo report. Heart mildly enlarged. Small fluid collections at both lung bases, in keeping with heart failure.', [['chest-xray.jpg', 'Chest X-ray PA']]);
+    await done(ed[1], 'xray', docs.ed, 3, 'Cough and fever for 5 days. Exclude pneumonia.', 'Demo report. Lungs clear. No consolidation, effusion or pneumothorax. Heart size normal.', [['chest-xray.jpg', 'Chest X-ray PA']]);
     await done(ed[2], 'xray', docs.ed, 1, 'Fell on outstretched hand. Tender over the distal radius.', 'Demo report. Undisplaced fracture of the distal radius. No dislocation. Suggest a cast and fracture clinic follow-up.', [['wrist-xray.jpg', 'Left wrist X-ray']]);
     await done(card[1], 'ecg', docs.cardio, 5, 'Palpitations.', 'Demo report. Sinus rhythm, rate 70. Normal axis and intervals. No acute ST changes.', [['ecg.jpg', 'ECG rhythm strip']]);
-    await done(ob[0], 'us', docs.ob, 7, 'Early pregnancy. Confirm dates.', 'Demo report. Single live intrauterine pregnancy. Crown-rump length 5.4 cm, about 12 weeks. Heartbeat seen. Placenta low-lying; repeat scan advised.', [['obstetric-ultrasound.jpg', 'Obstetric ultrasound']]);
+    await done(ob[1] || ob[0], 'us', docs.ob, 7, 'Early pregnancy. Confirm dates.', 'Demo report. Single live intrauterine pregnancy. Crown-rump length 5.4 cm, about 12 weeks. Heartbeat seen.', [['obstetric-ultrasound.jpg', 'Obstetric ultrasound']]);
     const mri = db.find('procedures', p => p.hospitalId === h.id && p.service === 'mri' && p.status === 'done');
     if (mri) { const pt = db.get('users', mri.patientId); mri.images = [await attach(pt, 'knee-mri.jpg', 'Right knee MRI', rad, mri.completedAt || Date.now())]; }
     db.save();
     return 5;
   }
 
-  return { SERVICES, forFile, defaultOffers, demoBookings, demoScans, applyCharges };
+  return { SERVICES, forFile, defaultOffers, demoBookings, demoScans };
 };
 module.exports.SERVICES = SERVICES;

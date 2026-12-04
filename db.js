@@ -25,7 +25,7 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const DATABASE_URL = process.env.DATABASE_URL || '';
 const COLS = ['users', 'practices', 'pharmacies', 'referrals', 'sessions', 'tokens', 'appointments', 'prescriptions', 'callmsgs', 'threads', 'labs', 'refills', 'invoices',
-  'documents', 'notifications', 'outbox', 'audit', 'systems', 'facilities', 'nursenotes', 'procedures', 'tickets', 'errors', 'proxies', 'feedback', 'letters', 'cases', 'stock', 'wards', 'admissions'];
+  'documents', 'notifications', 'outbox', 'audit', 'systems', 'facilities', 'nursenotes', 'procedures', 'tickets', 'errors'];
 const SCHEMA = 5;
 const FILES_DIR = path.join(DATA_DIR, 'files');
 const AUDIT_MAX = 50000;

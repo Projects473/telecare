@@ -45,14 +45,6 @@ services:
         sync: false
       - key: LIVEKIT_API_SECRET
         sync: false
-      - key: TWILIO_ACCOUNT_SID
-        sync: false            # WhatsApp and SMS reminders (sign Twilio's BAA before sending to real patients)
-      - key: TWILIO_AUTH_TOKEN
-        sync: false
-      - key: TWILIO_WHATSAPP_FROM
-        sync: false
-      - key: TWILIO_SMS_FROM
-        sync: false
       - key: SMTP_HOST
         value: email-smtp.us-east-1.amazonaws.com
       - key: SMTP_PORT

@@ -23,9 +23,7 @@ const ICD10 = [
   ['N39.0', 'Urinary tract infection, site not specified'],
   ['M54.50', 'Low back pain, unspecified'],
   ['R50.9', 'Fever, unspecified'],
-  ['Z76.0', 'Encounter for issue of repeat prescription'],
-  // notifiable conditions (reported to the Ministry of Health automatically when a visit is signed)
-  ['A90', 'Dengue fever'], ['A27.9', 'Leptospirosis, unspecified'], ['J11.1', 'Influenza-like illness'], ['U07.1', 'COVID-19'], ['A09', 'Infectious gastroenteritis and colitis']
+  ['Z76.0', 'Encounter for issue of repeat prescription']
 ].map(([code, name]) => ({ code, name }));
 
 const LAB_TESTS = {

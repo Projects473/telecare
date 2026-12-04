@@ -51,11 +51,6 @@ const LOGO = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke
 const INSURERS = ['Self-pay', 'Sagicor', 'Pan-American Life', 'Guardian Life', 'Massy United Insurance'];
 const ACTIVE = ['scheduled', 'checked_in', 'in_progress'];
 
-/* family accounts: requests made while managing a family member carry X-Act-As (the server checks the permission) */
-(function actAsFetch() {
-  const f = window.fetch.bind(window);
-  window.fetch = (u, o = {}) => { try { const a = sessionStorage.getItem('tc_act_as'); if (a && typeof u === 'string' && u.startsWith('/api/')) o = { ...o, headers: { ...(o.headers || {}), 'X-Act-As': a } }; } catch {} return f(u, o); };
-})();
 async function api(path, opts = {}) {
   const headers = {};
   if (opts.body) headers['Content-Type'] = 'application/json';
@@ -65,10 +60,11 @@ async function api(path, opts = {}) {
     body: opts.body ? JSON.stringify(opts.body) : undefined });
   const data = await res.json().catch(() => ({}));
   if (!bg && res.ok) S.lastServerTouch = Date.now();
+  if (res.ok && path === '/availability' && data.schedules) S.sched = data.schedules;   // doctors' hours and time off, so only bookable times are shown
   if (!res.ok) {
     if (res.status === 401 && S.user && !opts.quiet) signedOut(data.code === 'session_expired' ? data.error : 'Your session ended. Please sign in again.');
     if (res.status === 403 && S.user && /^gate_/.test(data.code || '')) showGate(data.code.slice(5));
-    const e = new Error(data.error || ('Request failed (' + res.status + ')')); e.status = res.status; e.code = data.code; throw e;
+    const e = new Error(data.error || ('Request failed (' + res.status + ')')); e.status = res.status; e.code = data.code; e.data = data; throw e;
   }
   return data;
 }
@@ -251,13 +247,12 @@ async function boot() {
   const q = new URLSearchParams(location.search);
   if (q.get('invite') || q.get('reset')) { renderAuth(); return; }
   let me;
-  try { me = await api('/me', { quiet: true }); } catch (e) { if (e.code === 'act_as_denied') { try { sessionStorage.removeItem('tc_act_as'); } catch {} return boot(); } renderAuth(); return; }
-  S.user = me.user; S.actor = me.actor || null;
+  try { me = await api('/me', { quiet: true }); } catch { renderAuth(); return; }
+  S.user = me.user;
   if (me.gate) { showGate(me.gate); return; }
   await startApp();
 }
 function signedOut(msg) {
-  try { sessionStorage.removeItem('tc_act_as'); } catch {}
   if (!S.user) return;
   cleanupCall(); stopIdle(); closeModal();
   try { if (S.ws) { const w = S.ws; S.ws = null; w.close(); } } catch {}
@@ -296,8 +291,6 @@ const NAV = {
     { g: 'Pharmacy network' }, { r: 'dashboard', l: 'Prescriptions', i: 'pill', b: 'openItems' }, { r: 'activity', l: 'Dispensing log', i: 'clock' }, { r: 'security', l: 'Security', i: 'shield' }]
 };
 /* a role can have a variant (e.g. admissions staff at a hospital): its own menu and pages */
-/* doctors at a public hospital do not charge patients */
-const isPublicDoc = () => !!(S.user && S.user.role === 'clinician' && S.user.orgKind === 'hospital');
 const roleKey = u => (u && window.ROLE_KEY && window.ROLE_KEY(u)) || (u && u.role);
 const NAV_ALIAS = { book: 'visits', call: null, chart: 'patients', patient: 'patients', encounter: 'schedule', messages: null };
 function route() {
@@ -326,7 +319,7 @@ async function startApp() {
   $('#refreshBtn').onclick = refreshApp;
   $('#bellBtn').onclick = openNotifications;
   $('#meAvatar').replaceWith(Object.assign(avatarEl(u), { id: 'meAvatar' }));
-  $('#logoutBtn').onclick = async () => { try { sessionStorage.removeItem('tc_act_as'); } catch {} try { await api('/logout', { method: 'POST', quiet: true }); } catch {} cleanupCall(); stopIdle(); S.user = null; location.hash = ''; location.reload(); };
+  $('#logoutBtn').onclick = async () => { try { await api('/logout', { method: 'POST', quiet: true }); } catch {} cleanupCall(); stopIdle(); S.user = null; location.hash = ''; location.reload(); };
   $('#sideFoot').innerHTML = window.ROLE_FOOT && window.ROLE_FOOT[roleKey(u)] ? window.ROLE_FOOT[roleKey(u)](u) : u.role === 'clinician' ? `<b>${esc(u.name)}</b><br>${esc(u.specialty || 'Clinician')} · ${esc(u.practiceName || '')}`
     : u.role === 'admin' ? `<b>${esc(u.name)}</b><br>${esc(u.title || 'Front desk')} · ${esc(u.practiceName || '')}<br><span class="faint">Scheduling and billing only. Clinical records are restricted.</span>`
     : u.role === 'pharmacist' ? `<b>${esc(u.name)}, ${esc(u.credentials || 'RPh')}</b><br>${esc(u.pharmacy)}${u.isOrgOwner ? ' · Manager' : ''}<br><span class="faint">You see prescriptions and allergies only.</span>`
@@ -749,7 +742,7 @@ function drawBook(box) {
     });
   }
   if (B.step === 3) {
-    box.append(h('<div><h2>Pick a time</h2><p class="muted small" style="margin-top:4px">Video visits run from noon to 8 pm, Atlantic Standard Time (Grenada).</p></div>'));
+    box.append(h('<div><h2>Pick a time</h2><p class="muted small" style="margin-top:4px">Only times when your doctor is working are shown. Times are Grenada time (AST).</p></div>'));
     if (S.meta.clinicians.length > 1) {
       const pref = S.meta.primaryClinicianId, team = S.meta.careTeamIds || [];
       const opt = c => `<option value="${c.id}" ${c.id === B.clinicianId ? 'selected' : ''}>${esc(c.name)}${c.id === pref ? ' (your preferred doctor)' : ''} · ${esc(c.specialty || 'Doctor')}${c.consultFee != null ? ' · ' + money(c.consultFee) : ''}</option>`;
@@ -804,13 +797,45 @@ function drawBook(box) {
     box.append(r);
   }
 }
-function freeSlots(day, booked, clinicianId) {
-  const out = [];
-  for (let m = 12 * 60; m <= 19 * 60 + 30; m += 30) {
+/* ---------- doctors' working hours and time off (Grenada time, UTC-4 all year) ---------- */
+const SLOT_FIRST = 6 * 60, SLOT_LAST = 22 * 60;
+const gdParts = t => { const d = new Date(t - 4 * 36e5); return { dow: d.getUTCDay(), min: d.getUTCHours() * 60 + d.getUTCMinutes(), key: d.toISOString().slice(0, 10) }; };
+/* null when the doctor can see someone at [t, t + minutes); otherwise 'away' | 'off' | 'break' | 'hours' */
+function docAway(id, t, minutes = 30) {
+  const sc = (S.sched || {})[id]; if (!sc) return null;
+  const end = t + minutes * 6e4;
+  if ((sc.off || []).some(o => t < o.end && o.start < end)) return 'away';
+  const p = gdParts(t), q = gdParts(end - 1), day = (sc.hours || [])[p.dow];
+  if (p.key !== q.key) return 'hours';
+  if (!day || !day.on) return 'off';
+  if (p.min < day.from || p.min + minutes > day.to) return 'hours';
+  if (day.breakFrom != null && day.breakTo != null && p.min < day.breakTo && day.breakFrom < p.min + minutes) return 'break';
+  return null;
+}
+/* a doctor's hours on a day, in words */
+const hm = m => { const d = new Date(2000, 0, 1, 0, m); return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(':00', ''); };
+function myDayLine(day) {
+  const sc = (S.sched || {})[S.user.id]; if (!sc) return 'your working hours';
+  const d = (sc.hours || [])[new Date(day).getDay()];
+  return d && d.on ? 'working ' + hm(d.from) + ' to ' + hm(d.to) + (d.breakFrom != null ? ', break ' + hm(d.breakFrom) + ' to ' + hm(d.breakTo) : '') : 'not a working day';
+}
+/* time off touching a day (allDay when it covers the whole day) */
+function offOnDay(id, day) {
+  const s0 = startOfDay(new Date(day)).getTime(), s1 = s0 + 864e5;
+  const o = (((S.sched || {})[id] || {}).off || []).find(x => x.start < s1 && s0 < x.end);
+  return o ? { ...o, allDay: o.start <= s0 && o.end >= s1 } : null;
+}
+const AWAY_LABEL = { away: 'Away', off: 'Day off', break: 'Break', hours: 'Off hours' };
+const offAt = (id, t) => (((S.sched || {})[id] || {}).off || []).find(o => t >= o.start && t < o.end);
+
+/* open times on a day: inside the doctor's working hours, outside their time off, and not already booked */
+function freeSlots(day, booked, clinicianId, minutes = 30) {
+  const out = [], ids = clinicianId ? [clinicianId] : Object.keys(S.sched || {});
+  for (let m = SLOT_FIRST; m <= SLOT_LAST; m += 30) {
     const d = new Date(day); d.setHours(0, 0, 0, 0); d.setMinutes(m); const t = d.getTime();
     if (t < Date.now() + 20 * 6e4) continue;
-    if ((booked || []).some(b => (!clinicianId || b.clinicianId === clinicianId) && Math.abs(b.start - t) < 30 * 6e4)) continue;
-    out.push(t);
+    const ok = (ids.length ? ids : [null]).some(id => (!id || !docAway(id, t, minutes)) && !(booked || []).some(b => (!id || b.clinicianId === id) && t < b.start + Math.max(30, b.duration || 20) * 6e4 && b.start < t + minutes * 6e4));
+    if (ok) out.push(t);
   }
   return out;
 }
@@ -1038,7 +1063,7 @@ CV.dashboard = async () => {
   const kpi = (l, n, s, icon) => h(`<div class="card kpi"><div class="l">${ic(icon, 15)}${esc(l)}</div><div class="n tnum">${n}</div><div class="s">${esc(s)}</div></div>`);
   const kpis = h('<div class="kpis"></div>');
   kpis.append(kpi("Today's visits", today.length, doneToday + ' completed', 'cal'), kpi('Checked in now', today.filter(a => a.status === 'checked_in').length, 'Ready to be seen', 'check'),
-    kpi('Inbox', items.length, `${S.sum.unreadMessages || 0} messages · ${S.sum.pendingRefills || 0} refills · ${S.sum.resultsToReview || 0} results`, 'inbox'), (isPublicDoc() ? kpi('Visits signed, 30 days', R.visits30, 'Public hospital: no charge to patients', 'bars') : kpi('Charges, last 30 days', money(R.charges30), R.visits30 + ' signed visits', 'bars')));
+    kpi('Inbox', items.length, `${S.sum.unreadMessages || 0} messages · ${S.sum.pendingRefills || 0} refills · ${S.sum.resultsToReview || 0} results`, 'inbox'), kpi('Charges, last 30 days', money(R.charges30), R.visits30 + ' signed visits', 'bars'));
 
   const sched = card("Today's schedule", null, linkAct('Full schedule', '#/schedule'));
   const sl = h('<div class="list"></div>'); sched.append(sl);
@@ -1080,7 +1105,7 @@ function scheduleRow(a) {
 
 CV.schedule = async dayParam => {
   const day = dayParam && /^\d{4}-\d{2}-\d{2}$/.test(dayParam) ? new Date(dayParam + 'T00:00:00') : startOfDay(new Date());
-  const { appointments } = await api('/appointments');
+  const [{ appointments }] = await Promise.all([api('/appointments'), api('/availability').catch(() => ({}))]);
   const list = appointments.filter(a => a.clinicianId === S.user.id && sameDay(a.start, day) && a.status !== 'cancelled').sort((a, b) => a.start - b.start);
   const counts = {}; list.forEach(a => counts[a.status] = (counts[a.status] || 0) + 1);
   const nav = h('<div class="sched-nav"></div>');
@@ -1089,9 +1114,11 @@ CV.schedule = async dayParam => {
   nav.lastChild.onclick = () => shift(1);
   const sum = h(`<div class="wrapflex" style="margin-bottom:14px">${Object.entries(ST).map(([k, [l, tone]]) => counts[k] ? `<span class="pill ${tone}">${counts[k]} ${l.toLowerCase()}</span>` : '').join('') || '<span class="pill neutral">No appointments</span>'}</div>`);
   const c = card(null, h('<div class="list"></div>'));
+  const away = offOnDay(S.user.id, day);
+  if (away) c.prepend(h(`<div class="callout warn" style="margin:12px">${ic('cal', 18)}<div><b>You blocked off ${away.allDay ? 'this day' : fmtTime(away.start) + ' to ' + fmtTime(away.end)}${away.reason ? ': ' + esc(away.reason) : ''}.</b> Patients cannot book you then. <a href="#/hours">Hours and time off</a></div></div>`));
   list.forEach(a => c.querySelector('.list').append(scheduleRow(a)));
   if (!list.length) c.querySelector('.list').append(emptyState('No appointments', sameDay(day, Date.now()) ? 'Nothing booked for today.' : 'Nothing booked on this day.'));
-  return wrap(pageHead(sameDay(day, Date.now()) ? 'Today' : 'Schedule', longDate(day), list.length + ' appointment' + (list.length === 1 ? '' : 's') + ' · video visits, noon to 8 pm', [nav, btn('New appointment', 'btn-primary', () => newApptDialog({ day }), 'plus')]), sum, c);
+  return wrap(pageHead(sameDay(day, Date.now()) ? 'Today' : 'Schedule', longDate(day), list.length + ' appointment' + (list.length === 1 ? '' : 's') + ' · ' + myDayLine(day), [nav, btn('New appointment', 'btn-primary', () => newApptDialog({ day }), 'plus')]), sum, c);
 };
 async function newApptDialog({ patientId, day } = {}) {
   const [{ patients }, { booked }] = await Promise.all([api('/patients'), api('/availability')]);
@@ -1179,7 +1206,7 @@ CV.patients = async () => {
   };
   search.oninput = () => draw(search.value.trim());
   draw('');
-  return wrap(pageHead('Patient panel', 'Patients', (isPublicDoc() ? patients.length + ' patients at the hospital. You can read every hospital patient\'s chart; only their own doctors can change it. Restricted records (such as HIV) open only for the patient\'s own doctors.' : patients.length + ' patients on your care team. Only you, and doctors you refer to, can open these charts.'), [search, btn('Emergency access', 'btn-danger-ghost', emergencyDialog, 'alert'), btn('New patient', 'btn-primary', () => registerPatientDialog(), 'plus')]), tb);
+  return wrap(pageHead('Patient panel', 'Patients', patients.length + ' patients on your care team. Only you, and doctors you refer to, can open these charts.', [search, btn('Emergency access', 'btn-danger-ghost', emergencyDialog, 'alert'), btn('New patient', 'btn-primary', () => registerPatientDialog(), 'plus')]), tb);
 };
 
 /* ---------- chart ---------- */
@@ -1196,7 +1223,7 @@ CV.chart = async param => {
   else banner.querySelector('.actions').append(btn('Patient file', 'btn-ghost btn-sm', () => go('files/' + p.id), 'doc'), btn('Message', 'btn-ghost btn-sm', () => composeMessage({ patientId: p.id, patientName: p.name }), 'msg'), btn('Schedule', 'btn-primary btn-sm', () => newApptDialog({ patientId: p.id }), 'cal'));
   if (!C.readOnly && typeof openFhirImport === 'function') banner.querySelector('.actions').append(btn('Import records', 'btn-ghost btn-sm', () => openFhirImport(p), 'upload'), btn('Export FHIR', 'btn-ghost btn-sm', () => downloadFile('/api/patients/' + p.id + '/fhir', 'record-fhir.json'), 'download'));
   banner.querySelector('.avatar').replaceWith(avatarEl(p, 'lg'));
-  const tabs = h(`<div class="tabs" style="margin-top:16px">${[['summary', 'Summary'], ['visits', 'Visits'], ['results', 'Results'], ['messages', 'Messages'], ['files', 'Documents'], ['careteam', 'Care team'], ['billing', 'Billing']].filter(([k]) => !(k === 'billing' && isPublicDoc())).map(([k, l]) => `<button class="${k === tab ? 'on' : ''}" data-t="${k}">${l}</button>`).join('')}</div>`);
+  const tabs = h(`<div class="tabs" style="margin-top:16px">${[['summary', 'Summary'], ['visits', 'Visits'], ['results', 'Results'], ['messages', 'Messages'], ['files', 'Documents'], ['careteam', 'Care team'], ['billing', 'Billing']].map(([k, l]) => `<button class="${k === tab ? 'on' : ''}" data-t="${k}">${l}</button>`).join('')}</div>`);
   tabs.querySelectorAll('button').forEach(b => b.onclick = () => go('chart/' + pid + '/' + b.dataset.t));
   const save = async patch => { await api('/patients/' + pid, { method: 'PATCH', body: patch }); toast('Chart updated'); render(); };
   let body;
@@ -1404,9 +1431,9 @@ CV.encounter = async aid => {
     <form class="frow" style="margin-top:12px;align-items:end"><div class="field" style="margin:0"><label for="rx_n">Medication and strength</label><input id="rx_n" type="text" placeholder="e.g. Amlodipine 5 mg tablets"></div>
     <div class="field" style="margin:0"><label for="rx_d">Directions</label><input id="rx_d" type="text" placeholder="e.g. Once daily"></div>
     <div class="field" style="margin:0"><label for="rx_q">Quantity</label><input id="rx_q" type="text" placeholder="e.g. 30 tablets"></div>
-    ${isPublicDoc() ? '' : `<div class="field" style="margin:0"><label for="rx_p">Preferred pharmacy</label><select id="rx_p"><option value="">Any pharmacy</option>${S.meta.pharmacies.map(x => `<option ${x === p.preferredPharmacy ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>`}
-    <button class="btn btn-primary" type="submit">${ic('send', 15)}${isPublicDoc() ? 'Send' : 'Send to pharmacies'}</button></form>
-    <p class="small muted" style="margin-top:8px">${ic('shield', 12)} ${isPublicDoc() ? 'Prescriptions from a public hospital go to the hospital\'s government pharmacy only.' : 'Each prescription goes straight to the whole pharmacy network. Whichever pharmacy has it in stock can fill it.'}</p></div>`);
+    <div class="field" style="margin:0"><label for="rx_p">Preferred pharmacy</label><select id="rx_p"><option value="">Any pharmacy</option>${S.meta.pharmacies.map(x => `<option ${x === p.preferredPharmacy ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
+    <button class="btn btn-primary" type="submit">${ic('send', 15)}Send to pharmacies</button></form>
+    <p class="small muted" style="margin-top:8px">${ic('shield', 12)} Each prescription goes straight to the whole pharmacy network. Whichever pharmacy has it in stock can fill it.</p></div>`);
   rxC.append(rxBody);
   const drawRx = () => {
     const l = rxBody.querySelector('#rxList'); l.innerHTML = '';
@@ -1428,11 +1455,11 @@ CV.encounter = async aid => {
   const dxSel = new Set((a.dx && a.dx.length) ? a.dx : sug.dx);
   const coding = card('Coding and sign', null, h(`<span class="pill accent">${ic('spark', 12)} Suggested from the chart</span>`));
   const cb = h(`<div class="card-body">
-    <div class="frow"><div class="field" style="margin:0"><label for="enc_em">Visit level (E/M, telehealth)</label><select id="enc_em">${myFees().visits.map(x => `<option value="${x.code}" ${x.code === (a.emCode || sug.code) ? 'selected' : ''}>${x.code}-95 · ${esc(x.label)}${isPublicDoc() ? '' : ' · ' + money(x.amount)}</option>`).join('')}</select></div>
+    <div class="frow"><div class="field" style="margin:0"><label for="enc_em">Visit level (E/M, telehealth)</label><select id="enc_em">${myFees().visits.map(x => `<option value="${x.code}" ${x.code === (a.emCode || sug.code) ? 'selected' : ''}>${x.code}-95 · ${esc(x.label)} · ${money(x.amount)}</option>`).join('')}</select></div>
     <div class="field" style="margin:0"><label for="enc_fu">Follow-up</label><select id="enc_fu">${['As needed', '1 week', '2 weeks', '4 weeks', '6 weeks', '3 months'].map(x => `<option ${x === (a.followUp || '4 weeks') ? 'selected' : ''}>${x}</option>`).join('')}</select></div></div>
     <div class="field"><label>Diagnoses (ICD-10)</label><div class="dxpick" id="dxpick"></div></div>
-    ${!isPublicDoc() && myFees().extras.length ? `<div class="field"><label>Extra items (your fees, paid by the patient)</label><div class="wrapflex" id="enc_extras">${myFees().extras.map(x => `<label class="check" style="margin:0 12px 0 0"><input type="checkbox" value="${esc(x.id)}"> ${esc(x.label)} · ${money(x.amount)}</label>`).join('')}</div></div>` : ''}
-    <p class="small faint" style="margin-top:8px">${isPublicDoc() ? 'Public hospital: the patient is not charged for this visit.' : 'Fees come from your fee schedule. <a href="#/fees">Edit fees</a>'}</p></div>`);
+    ${myFees().extras.length ? `<div class="field"><label>Extra items (your fees, paid by the patient)</label><div class="wrapflex" id="enc_extras">${myFees().extras.map(x => `<label class="check" style="margin:0 12px 0 0"><input type="checkbox" value="${esc(x.id)}"> ${esc(x.label)} · ${money(x.amount)}</label>`).join('')}</div></div>` : ''}
+    <p class="small faint" style="margin-top:8px">Fees come from your fee schedule. <a href="#/fees">Edit fees</a></p></div>`);
   coding.append(cb);
   const dxp = cb.querySelector('#dxpick');
   S.meta.icd.forEach(x => { const b = h(`<button type="button" class="${dxSel.has(x.code) ? 'on' : ''}" title="${esc(x.name)}">${esc(x.code)} · ${esc(x.name.length > 34 ? x.name.slice(0, 32) + '…' : x.name)}</button>`); b.onclick = () => { dxSel.has(x.code) ? dxSel.delete(x.code) : dxSel.add(x.code); b.classList.toggle('on'); updEst(); }; dxp.append(b); });
@@ -1441,7 +1468,6 @@ CV.encounter = async aid => {
     const code = cb.querySelector('#enc_em').value, visit = myVisitFee(code), self = /self/i.test(p.insurer || 'Self-pay');
     const extra = encExtras().reduce((s, id) => s + ((myFees().extras.find(x => x.id === id) || {}).amount || 0), 0), fee = visit + extra;
     const ins = self ? 0 : visit * S.meta.coveragePct / 100;
-    if (isPublicDoc()) { sign.querySelector('#enc_est').innerHTML = `<b>No charge</b> (public hospital) · ${dxSel.size} ${dxSel.size === 1 ? 'diagnosis' : 'diagnoses'}`; return; }
     sign.querySelector('#enc_est').innerHTML = `Charge <b>${money(fee)}</b> · ${self ? 'Self-pay' : esc(p.insurer) + ' ' + money(ins)} · patient ${money(fee - ins)} · ${dxSel.size} ${dxSel.size === 1 ? 'diagnosis' : 'diagnoses'}`;
   };
   const encExtras = () => [...cb.querySelectorAll('#enc_extras input:checked')].map(x => x.value);
@@ -1450,10 +1476,10 @@ CV.encounter = async aid => {
     const body = { note: noteTa.value, instructions: instTa.value, emCode: cb.querySelector('#enc_em').value, dx: [...dxSel], followUp: cb.querySelector('#enc_fu').value, extras: encExtras() };
     if (!body.note.trim()) throw new Error('Write the visit note before signing');
     if (!body.dx.length) throw new Error('Choose at least one diagnosis');
-    const ok = await confirmDialog('Sign this visit?', 'The note will be locked, the after visit summary sent to ' + p.name + (isPublicDoc() ? '.' : ', and a statement created from your fee schedule.'), 'Sign and complete');
+    const ok = await confirmDialog('Sign this visit?', 'The note will be locked, the after visit summary sent to ' + p.name + ', and a statement created from your fee schedule.', 'Sign and complete');
     if (!ok) return;
     const r = await api('/appointments/' + a.id + '/complete', { body });
-    toast('Visit signed. ' + (r.invoice ? r.invoice.number + ' created.' : 'No charge at a public hospital.'));
+    toast('Visit signed. ' + r.invoice.number + ' created.');
     render();
   }, 'check'));
   coding.append(sign);
@@ -1495,9 +1521,14 @@ CV.activity = async () => {
 };
 
 /* ======================= FRONT DESK / ADMIN ======================= */
-const SLOT_START = 12 * 60, SLOT_END = 19 * 60 + 30, VISIT_TYPES = ['Video visit', 'In-person visit', 'Phone visit'];
+const VISIT_TYPES = ['Video visit', 'In-person visit', 'Phone visit'];
 const clinName = id => (S.meta.clinicians.find(c => c.id === id) || {}).name || 'Clinician';
-function daySlots(day) { const out = []; for (let m = SLOT_START; m <= SLOT_END; m += 30) { const d = new Date(day); d.setHours(0, 0, 0, 0); d.setMinutes(m); out.push(d.getTime()); } return out; }
+/* board rows: from the earliest start to the latest finish of the doctors working that day (noon to 8 pm if nobody works) */
+function daySlots(day, ids) {
+  const dow = new Date(day).getDay(), hrs = (ids || Object.keys(S.sched || {})).map(id => ((S.sched || {})[id] || {}).hours).filter(Boolean).map(x => x[dow]).filter(x => x && x.on);
+  const from = hrs.length ? Math.min(...hrs.map(x => x.from)) : 12 * 60, to = hrs.length ? Math.max(...hrs.map(x => x.to)) : 20 * 60;
+  const out = []; for (let m = from; m + 30 <= to; m += 30) { const d = new Date(day); d.setHours(0, 0, 0, 0); d.setMinutes(m); out.push(d.getTime()); } return out;
+}
 async function bookDialog(pre = {}) {
   const [{ patients }, { booked }] = await Promise.all([api('/patients'), api('/availability')]);
   if (!patients.length) { toast('Register a patient first', true); return; }
@@ -1564,34 +1595,26 @@ async function rescheduleDialog(a) {
 function registerPatientDialog(after) {
   const body = h(`<div>
     <div class="frow"><div class="field" style="margin:0"><label for="rp_name">Full name</label><input id="rp_name" type="text" autocomplete="off"></div>
-    <div class="field" style="margin:0"><label for="rp_email">Email (optional)</label><input id="rp_email" type="email" autocomplete="off"></div></div>
+    <div class="field" style="margin:0"><label for="rp_email">Email (portal sign-in)</label><input id="rp_email" type="email" autocomplete="off"></div></div>
     <div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="rp_dob">Date of birth</label><input id="rp_dob" type="date"></div>
     <div class="field" style="margin:0"><label for="rp_sex">Sex</label><select id="rp_sex"><option></option><option>Female</option><option>Male</option><option>Other</option></select></div>
     <div class="field" style="margin:0"><label for="rp_phone">Mobile</label><input id="rp_phone" type="tel" placeholder="(473) 000-0000"></div></div>
-    <div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="rp_addr">Address</label><input id="rp_addr" type="text" placeholder="e.g. Grand Anse, St. George"></div>
-    <div class="field" style="margin:0"><label for="rp_par">Parish</label><select id="rp_par"><option value="">Choose</option>${["St. George", 'St. Andrew', 'St. David', 'St. John', 'St. Mark', 'St. Patrick', 'Carriacou', 'Petite Martinique'].map(x => `<option>${x}</option>`).join('')}</select></div>
-    <div class="field" style="margin:0"><label for="rp_nhi">NHI number (if any)</label><input id="rp_nhi" type="text" maxlength="30"></div></div>
+    <div class="field"><label for="rp_addr">Address</label><input id="rp_addr" type="text" placeholder="e.g. Grand Anse, St. George"></div>
     <div class="frow" style="margin-top:12px"><div class="field" style="margin:0"><label for="rp_ins">Insurance</label><select id="rp_ins">${S.meta.insurers.map(i => `<option>${esc(i)}</option>`).join('')}</select></div>
     <div class="field" style="margin:0"><label for="rp_pol">Policy number</label><input id="rp_pol" type="text"></div></div>
-    ${['admin', 'nurse'].includes(S.user.role) ? `<div class="field"><label for="rp_doc">Assigned doctor</label><select id="rp_doc">${S.meta.clinicians.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>` : ''}
-    <p class="small muted" style="margin-top:10px">${ic('shield', 12)} The patient gets their own Telecare account to see their file, results and bookings at any time. With an email, they get an invitation by email. Without one, you get a sign-in ID and a one-time link to give them (for example by WhatsApp or SMS).</p><div id="rp_out"></div></div>`);
+    ${S.user.role === 'admin' ? `<div class="field"><label for="rp_doc">Assigned doctor</label><select id="rp_doc">${S.meta.clinicians.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>` : ''}
+    <p class="small muted" style="margin-top:10px">${ic('shield', 12)} The patient gets an email invitation with a one-time link to set their own password.</p><div id="rp_out"></div></div>`);
   let created = null;
   modal({ title: 'Register new patient', body, wide: true, actions: [{ label: 'Close', onClick: () => { if (created && after) setTimeout(() => after(created), 0); else render(); } }, { label: 'Register patient', kind: 'btn-primary', icon: 'plus', onClick: async b => {
     const out = b.querySelector('#rp_out'); out.innerHTML = '';
     if (created) return false;
     try {
-      const r = await api('/patients', { body: { name: val(b, '#rp_name'), email: val(b, '#rp_email'), dob: val(b, '#rp_dob'), sex: val(b, '#rp_sex'), phone: val(b, '#rp_phone'), address: val(b, '#rp_addr'), parish: val(b, '#rp_par'), nhiNumber: val(b, '#rp_nhi'), insurer: val(b, '#rp_ins'), policyNo: val(b, '#rp_pol'), clinicianId: val(b, '#rp_doc') } });
+      const r = await api('/patients', { body: { name: val(b, '#rp_name'), email: val(b, '#rp_email'), dob: val(b, '#rp_dob'), sex: val(b, '#rp_sex'), phone: val(b, '#rp_phone'), address: val(b, '#rp_addr'), insurer: val(b, '#rp_ins'), policyNo: val(b, '#rp_pol'), clinicianId: val(b, '#rp_doc') } });
       created = r.patient;
-      if (r.noEmail) {
-        const box = h(`<div class="cred" style="margin-top:14px"><b>${esc(r.patient.name)} registered as ${esc(r.patient.mrn)}</b>
-          <p class="small muted" style="margin:6px 0 10px">Give the patient these details. They open the link once to choose a password, then sign in any time with the sign-in ID. They can add an email later in their profile. The link expires in 7 days.</p>
-          <div class="kv"><span>Sign-in ID</span><b>${esc(r.signInId)}</b></div><div class="linkrow" style="margin-top:8px"><input type="text" readonly value="${esc(r.inviteLink)}" aria-label="One-time link"></div></div>`);
-        box.querySelector('.linkrow').append(btn('Copy', 'btn-ghost btn-sm', async () => { try { await navigator.clipboard.writeText('Telecare Grenada sign-in ID: ' + r.signInId + '\nSet your password (one time): ' + r.inviteLink); toast('Copied'); } catch { box.querySelector('input').select(); } }, 'doc'));
-        out.append(box);
-      } else out.append(inviteBox(r.patient.name + ' registered as ' + r.patient.mrn, r.patient.email, r.inviteLink, r.emailed));
+      out.append(inviteBox(r.patient.name + ' registered as ' + r.patient.mrn, r.patient.email, r.inviteLink, r.emailed));
       b.querySelectorAll('input,select').forEach(x => x.disabled = true);
       const foot = S.modal.querySelector('.dlg-foot'); foot.lastElementChild.remove();
-      foot.firstElementChild.querySelector('span').textContent = after ? (S.user.role === 'nurse' ? 'Open patient' : 'Continue to booking') : 'Done';
+      foot.firstElementChild.querySelector('span').textContent = after ? 'Continue to booking' : 'Done';
       foot.firstElementChild.className = 'btn btn-primary';
     } catch (e) { out.append(h(`<div class="err">${esc(e.message)}</div>`)); }
     return false;
@@ -1617,7 +1640,7 @@ function adminApptActions(a, box, compact) {
 }
 
 AV.dashboard = async () => {
-  const [A, R, Act] = await Promise.all([api('/appointments'), api('/reports'), api('/activity')]);
+  const [A, R, Act, Av] = await Promise.all([api('/appointments'), api('/reports'), api('/activity'), api('/availability').catch(() => ({ booked: [] }))]);
   const today = A.appointments.filter(a => sameDay(a.start, Date.now()) && a.status !== 'cancelled').sort((a, b) => a.start - b.start);
   const upcoming = A.appointments.filter(a => a.start > Date.now() && ACTIVE.includes(a.status));
   const kpi = (l, n, s, icon, href) => h(`<a class="card kpi" href="${href}" style="text-decoration:none;color:inherit"><div class="l">${ic(icon, 15)}${esc(l)}</div><div class="n tnum">${n}</div><div class="s">${esc(s)}</div></a>`);
@@ -1638,8 +1661,8 @@ AV.dashboard = async () => {
   const prov = card('Clinicians today');
   const pl = h('<div class="list"></div>'); prov.append(pl);
   S.meta.clinicians.forEach(c => {
-    const mine = today.filter(a => a.clinicianId === c.id), openN = daySlots(new Date()).filter(t => t > Date.now()).length - mine.filter(a => a.start > Date.now()).length;
-    const r = h(`<div class="li"><span class="avatar">${esc(initials(c.name))}</span><div class="main"><div class="t">${esc(c.name)}</div><div class="sub">${esc(c.specialty || '')} · ${mine.length} booked · ${Math.max(0, openN)} open slots left</div></div></div>`);
+    const mine = today.filter(a => a.clinicianId === c.id), openN = freeSlots(new Date(), Av.booked, c.id).filter(t => sameDay(t, Date.now())).length, away = offOnDay(c.id, Date.now());
+    const r = h(`<div class="li"><span class="avatar">${esc(initials(c.name))}</span><div class="main"><div class="t">${esc(c.name)}</div><div class="sub">${esc(c.specialty || '')} · ${mine.length} booked · ${away && away.allDay ? 'away today' + (away.reason ? ' (' + esc(away.reason) + ')' : '') : openN + ' open slots left'}</div></div></div>`);
     r.append(btn('Book', 'btn-ghost btn-sm', () => bookDialog({ clinicianId: c.id }), 'plus'));
     pl.append(r);
   });
@@ -1654,7 +1677,7 @@ AV.dashboard = async () => {
 
 AV.schedule = async param => {
   const day = param && /^\d{4}-\d{2}-\d{2}$/.test(param) ? new Date(param + 'T00:00:00') : startOfDay(new Date());
-  const { appointments } = await api('/appointments');
+  const [{ appointments }] = await Promise.all([api('/appointments'), api('/availability').catch(() => ({}))]);
   const todays = appointments.filter(a => sameDay(a.start, day) && a.status !== 'cancelled');
   const shift = n => { const d = new Date(day); d.setDate(d.getDate() + n); go('schedule/' + isoDate(d)); };
   const nav = h('<div class="sched-nav"></div>');
@@ -1666,8 +1689,10 @@ AV.schedule = async param => {
   const cl = S.meta.clinicians;
   const grid = h(`<div class="board" style="--cols:${cl.length}"></div>`);
   grid.append(h('<div class="bh corner"></div>'));
-  cl.forEach(c => grid.append(h(`<div class="bh"><span class="avatar">${esc(initials(c.name))}</span><div><b>${esc(c.name)}</b><div class="small muted">${todays.filter(a => a.clinicianId === c.id).length} booked</div></div></div>`)));
-  daySlots(day).forEach(t => {
+  cl.forEach(c => { const away = offOnDay(c.id, day); grid.append(h(`<div class="bh"><span class="avatar">${esc(initials(c.name))}</span><div><b>${esc(c.name)}</b><div class="small muted">${todays.filter(a => a.clinicianId === c.id).length} booked${away && away.allDay ? ' · away' + (away.reason ? ': ' + esc(away.reason) : '') : ''}</div></div></div>`)); });
+  const rows = daySlots(day, cl.map(c => c.id));
+  todays.forEach(a => { if (!rows.some(t => Math.abs(t - a.start) < 30 * 6e4)) rows.push(a.start); });   // visits booked before hours changed still show
+  rows.sort((x, y) => x - y).forEach(t => {
     grid.append(h(`<div class="bt tnum">${fmtTime(t)}</div>`));
     cl.forEach(c => {
       const a = todays.find(x => x.clinicianId === c.id && Math.abs(x.start - t) < 30 * 6e4);
@@ -1675,6 +1700,9 @@ AV.schedule = async param => {
         const cell = h(`<div class="bc appt ${a.status}"><div class="bn">${esc(a.patient.name)}</div><div class="bs">${fmtTime(a.start)} · ${esc(a.visitType.replace(' visit', ''))} · ${esc(a.reason)}</div><div class="row" style="gap:6px;margin-top:4px">${statusPill(a.status)}</div><div class="wrapflex acts" style="margin-top:6px"></div></div>`);
         adminApptActions(a, cell.querySelector('.acts'));
         grid.append(cell);
+      } else if (docAway(c.id, t)) {
+        const why = docAway(c.id, t), o = why === 'away' && offAt(c.id, t);
+        grid.append(h(`<div class="bc away" title="${esc(c.name)}: ${AWAY_LABEL[why]}${o && o.reason ? ' (' + esc(o.reason) + ')' : ''}">${AWAY_LABEL[why]}</div>`));
       } else if (t > Date.now() + 10 * 6e4) {
         const b = h(`<button class="bc open" aria-label="Book ${fmtTime(t)} with ${esc(c.name)}">${ic('plus', 14)} Book</button>`);
         b.onclick = () => bookDialog({ clinicianId: c.id, start: t });
@@ -1682,7 +1710,7 @@ AV.schedule = async param => {
       } else grid.append(h('<div class="bc past"></div>'));
     });
   });
-  const legend = h(`<div class="wrapflex small muted" style="margin:0 0 12px">${['scheduled', 'checked_in', 'in_progress', 'done'].map(s => `<span class="row" style="gap:6px"><i class="sw ${s}"></i>${ST[s][0]}</span>`).join('')}<span>· Click an open slot to book. Bookings appear on the clinician's schedule instantly.</span></div>`);
+  const legend = h(`<div class="wrapflex small muted" style="margin:0 0 12px">${['scheduled', 'checked_in', 'in_progress', 'done'].map(s => `<span class="row" style="gap:6px"><i class="sw ${s}"></i>${ST[s][0]}</span>`).join('')}<span class="row" style="gap:6px"><i class="sw away"></i>Not working</span><span>· Click an open slot to book. Doctors set their own hours and time off.</span></div>`);
   return wrap(pageHead('Scheduling board', longDate(day), todays.length + ' appointment' + (todays.length === 1 ? '' : 's') + ' across ' + cl.length + ' clinicians', [nav, btn('Book appointment', 'btn-primary', () => bookDialog({ day }), 'plus')]),
     legend, (() => { const w = h('<div class="card board-wrap"></div>'); w.append(grid); return w; })());
 };
@@ -1744,7 +1772,6 @@ function accessPill(access, primaryName) {
   if (access === 'referral') return `<span class="pill info" title="Primary: ${esc(primaryName || '')}">Referred</span>`;
   if (access === 'emergency') return '<span class="pill crit">Emergency</span>';
   if (access === 'share') return '<span class="pill neutral">Shared (read-only)</span>';
-  if (access === 'hospital') return '<span class="pill neutral">Hospital record (read only)</span>';
   if (access === 'patient') return '<span class="pill info">Chosen by patient</span>';
   return '<span class="pill neutral">-</span>';
 }

@@ -82,8 +82,7 @@ async function procedureDialog({ patient, patients, book } = {}) {
     const s = C.services.find(x => x.code === sel.value), fl = C.facilities.filter(f => f.offers.includes(s.code) && (!book || f.networkMine !== false));
     const keep = fsel.value; fsel.innerHTML = fl.map(f => `<option value="${f.id}" ${f.id === keep ? 'selected' : ''}>${esc(f.name)}</option>`).join('') || '<option value="">Not offered in the network</option>';
     body.querySelector('#px_sesF').hidden = !s.series; body.querySelector('#px_ses').value = s.code === 'dialysis' ? 12 : 6;
-    const fc = C.facilities.find(f => f.id === fsel.value), price = fc && fc.charges ? fc.charges[s.code] || 0 : 0;
-    body.querySelector('.prep').innerHTML = `${ic('alert', 15)}<div><b>${price ? 'Hospital charge ' + money(price) + (s.series ? ' per session' : '') + ', paid at the hospital.' : 'No hospital charge.'}</b> <b>Preparation the patient is given:</b> ${esc(s.prep)}</div>`;
+    body.querySelector('.prep').innerHTML = `${ic('alert', 15)}<div><b>Preparation the patient is given.</b> ${esc(s.prep)}</div>`;
     if (book) {
       start = null; series = null; body.querySelector('.series').innerHTML = '';
       if (s.series) { series = seriesPicker(s, Number(body.querySelector('#px_ses').value) || 1); body.querySelector('.series').append(series); }
@@ -104,8 +103,6 @@ function procDetail(x) {
     ${S.user.role !== 'patient' ? `<div class="kv"><span>Patient</span><span><b>${esc(x.patientName)}</b> ${esc(x.mrn)}</span></div>` : ''}
     <div class="kv"><span>${x.orderedByName ? 'Ordered by' : 'Referred by'}</span><span>${esc(x.orderedByName || x.referredBy || '-')}</span></div>
     ${x.indication ? `<div class="kv"><span>Reason</span><span>${esc(x.indication)}</span></div>` : ''}
-    <div class="kv"><span>Hospital charge</span><span>${x.charge > 0 ? money(x.charge) + (x.payment === 'paid' ? ' · paid' + (x.receipt ? ', receipt ' + esc(x.receipt) : '') : x.payment === 'waived' ? ' · waived' + (x.waivedReason && S.user.role !== 'patient' ? ' (' + esc(x.waivedReason) + ')' : '') : ' · pay at the hospital before the test') : 'No charge'}</span></div>
-    ${x.restricted ? '<p class="small muted" style="margin-top:8px">Restricted record: the reason and results are visible only to the patient\'s own doctors.</p>' : ''}
     ${x.report ? `<h4 class="lbl" style="margin:14px 0 6px">Report${x.reportedByName ? ' by ' + esc(x.reportedByName) : ''}</h4><div class="note-box" style="white-space:pre-wrap">${esc(x.report)}</div>` : ''}
     ${(x.images || []).length ? `<h4 class="lbl" style="margin:14px 0 6px">Images</h4><div class="wrapflex px_imgs"></div>` : ''}
     ${x.sessionNotes ? `<h4 class="lbl" style="margin:14px 0 6px">Session notes</h4><div class="note-box" style="white-space:pre-wrap">${esc(x.sessionNotes)}</div>` : ''}
@@ -129,28 +126,14 @@ async function cancelProc(x) {
   const body = h(`<div><p class="muted">${esc(x.name)}, ${esc(pxWhen(x))}.</p><div class="field"><label for="cx_r">Reason (optional)</label><input type="text" id="cx_r" maxlength="300"></div></div>`);
   modal({ title: 'Cancel this booking?', body, actions: [{ label: 'Go back' }, { label: 'Cancel booking', kind: 'btn-danger', onClick: async b => { await api('/procedures/' + x.id + '/status', { body: { status: 'cancelled', reason: val(b, '#cx_r') } }); toast('Cancelled'); render(); } }] });
 }
-const chargePill = x => !(x.charge > 0) ? '' : x.payment === 'paid' ? `<span class="pill good">${money(x.charge)} paid</span>` : x.payment === 'waived' ? '<span class="pill neutral">Charge waived</span>' : x.status === 'cancelled' ? '' : `<span class="pill warn">${money(x.charge)} to pay</span>`;
-function paymentDialog(x) {
-  const body = h(`<div><p class="muted small" style="margin-bottom:10px"><b>${esc(x.name)}</b> for ${esc(x.patientName)}. Hospital charge <b>${money(x.charge)}</b>.</p>
-    <div class="seg" style="margin:0 0 12px"><button type="button" class="on" data-m="paid">Paid</button><button type="button" data-m="waived">Waive</button></div>
-    <div class="pm_paid"><div class="frow"><div class="field" style="margin:0"><label for="pm_r">Receipt number</label><input type="text" id="pm_r" maxlength="40" placeholder="e.g. GH-40211"></div>
-      <div class="field" style="margin:0"><label for="pm_m">Paid by</label><select id="pm_m"><option>Cash</option><option>Card</option><option>Cheque</option><option>Other</option></select></div></div></div>
-    <div class="pm_waive" hidden><div class="field" style="margin-top:0"><label for="pm_w">Reason</label><input type="text" id="pm_w" maxlength="200" placeholder="e.g. Child under 16, pensioner, exemption letter"></div></div><div class="formerr"></div></div>`);
-  let mode = 'paid';
-  body.querySelectorAll('.seg button').forEach(b => b.onclick = () => { mode = b.dataset.m; body.querySelectorAll('.seg button').forEach(z => z.classList.toggle('on', z === b)); body.querySelector('.pm_paid').hidden = mode !== 'paid'; body.querySelector('.pm_waive').hidden = mode !== 'waived'; });
-  modal({ title: 'Hospital charge', body, actions: [{ label: 'Cancel' }, { label: 'Save', kind: 'btn-primary', onClick: async b => {
-    try { await api('/procedures/' + x.id + '/payment', { body: { status: mode, receipt: val(b, '#pm_r'), method: val(b, '#pm_m'), reason: val(b, '#pm_w') } }); toast(mode === 'paid' ? 'Payment recorded' : 'Charge waived'); render(); }
-    catch (e) { errBox(b, e.message); return false; } } }] });
-}
 /* one row with the right buttons for whoever is looking */
 function procRow(x, { hospital, showPatient = true } = {}) {
-  const r = h(`<div class="li"><span class="ico">${ic(x.cat === 'Treatment' ? 'heart' : x.cat === 'Laboratory' ? 'flask' : x.cat === 'Heart' ? 'pulse' : 'scan')}</span><div class="main" style="cursor:pointer"><div class="t">${esc(x.name)}${x.sessionNo ? ` <span class="faint small">session ${x.sessionNo}/${x.sessions}</span>` : ''} ${pxPill(x.status)}${x.priority === 'urgent' && !['done', 'cancelled'].includes(x.status) ? ' <span class="pill crit">Urgent</span>' : ''} ${chargePill(x)}${x.restricted ? ' <span class="pill neutral">Restricted record</span>' : ''}</div>
+  const r = h(`<div class="li"><span class="ico">${ic(x.cat === 'Treatment' ? 'heart' : x.cat === 'Laboratory' ? 'flask' : x.cat === 'Heart' ? 'pulse' : 'scan')}</span><div class="main" style="cursor:pointer"><div class="t">${esc(x.name)}${x.sessionNo ? ` <span class="faint small">session ${x.sessionNo}/${x.sessions}</span>` : ''} ${pxPill(x.status)}${x.priority === 'urgent' && !['done', 'cancelled'].includes(x.status) ? ' <span class="pill crit">Urgent</span>' : ''}</div>
     <div class="sub">${showPatient ? '<b>' + esc(x.patientName) + '</b> · ' : ''}${esc(pxWhen(x))} · ${esc(x.facility)}${x.orderedByName ? ' · ' + esc(x.orderedByName) : x.referredBy ? ' · referred by ' + esc(x.referredBy) : ''}</div>
     ${x.indication ? `<div class="sub faint">${esc(x.indication)}</div>` : ''}</div><div class="wrapflex acts"></div></div>`);
   r.querySelector('.main').onclick = () => procDetail(x);
   const a = r.querySelector('.acts'), role = S.user.role;
   const mineAsPatient = role === 'patient';
-  if (role === 'admin' && hospital && x.charge > 0 && x.payment === 'unpaid' && x.status !== 'cancelled') a.append(btn('Take payment', 'btn-ghost btn-sm', () => paymentDialog(x), 'coin'));
   if (x.status === 'requested' && (mineAsPatient || (hospital && ['admin', 'nurse'].includes(role)))) a.append(btn(mineAsPatient ? 'Choose a time' : 'Book time', 'btn-primary btn-sm', () => bookTimeDialog(x), 'cal'));
   if (x.status === 'scheduled' && (mineAsPatient || (hospital && ['admin', 'nurse'].includes(role)))) a.append(btn('Move', 'btn-ghost btn-sm', () => bookTimeDialog(x)));
   if (x.status === 'scheduled' && hospital && ['admin', 'nurse', 'clinician'].includes(role) && sameDay(x.start, Date.now())) a.append(btn('Arrived', 'btn-ghost btn-sm', async () => { await api('/procedures/' + x.id + '/status', { body: { status: 'arrived' } }); toast(x.patientName + ' marked arrived'); render(); }, 'check'));
@@ -191,8 +174,6 @@ PV.procedures = async () => {
   const toBook = procedures.filter(x => x.status === 'requested'), up = procedures.filter(x => ['scheduled', 'arrived'].includes(x.status)), done = procedures.filter(x => x.status === 'done').reverse();
   const sect = (title, list, empty) => { const c = card(title, h('<div class="list"></div>')); list.forEach(x => c.querySelector('.list').append(procRow(x, { showPatient: false }))); if (!list.length) c.querySelector('.list').append(emptyState(empty)); return c; };
   const w = wrap(pageHead('My health', 'Tests & scans', 'X-rays, scans, heart tests, dialysis and other appointments your doctor arranged at a hospital or health centre.'));
-  const due = procedures.filter(x => x.charge > 0 && x.payment === 'unpaid' && ['requested', 'scheduled'].includes(x.status)).reduce((t, x) => t + x.charge, 0);
-  if (due) w.append(h(`<div class="callout info" style="margin-bottom:14px">${ic('coin', 17)}<div><b>${money(due)} to pay at the hospital</b> for your booked tests. Pay at admissions when you arrive. Visits with public hospital doctors are free.</div></div>`));
   if (toBook.length) w.append(h(`<div class="callout warn" style="margin-bottom:14px">${ic('cal', 17)}<div><b>${toBook.length} to book.</b> Choose a time that suits you, or the hospital will call you.</div></div>`));
   const g = h('<div class="stack"></div>'); g.append(sect('To book', toBook, 'Nothing waiting'), sect('Upcoming', up, 'Nothing booked'), sect('Completed', done, 'No completed tests yet'));
   w.append(g); return w;
@@ -204,8 +185,7 @@ CV.procedures = procWorklist;
   ins(NAV.patient, 'results', [{ r: 'procedures', l: 'Tests & scans', i: 'scan' }]);
   ins(NAV.clinician, 'patients', [{ r: 'procedures', l: 'Tests & scans', i: 'scan' }]);
   ins(NAV.owner, 'connections', [{ r: 'support', l: 'Problem reports', i: 'bug', b: 'openTickets' }]);
-  LIVE.add('procedures'); LIVE.add('support'); LIVE.add('charges');
-  NAV.hdoc = NAV.clinician.filter(n => !['fees', 'billing'].includes(n.r)); TABS.hdoc = TABS.clinician; window.ROLE_VIEWS.hdoc = CV;
+  LIVE.add('procedures'); LIVE.add('support');
 })();
 
 /* the chart: an order button and the patient's tests and scans */
@@ -216,19 +196,6 @@ CV.chart = async param => {
   const acts = node.querySelector('.banner .actions'), name = (node.querySelector('.banner h2') || {}).firstChild;
   const patient = { id: pid, name: name ? name.textContent.trim() : '' };
   if (acts && [...acts.querySelectorAll('button')].some(b => /Patient file/.test(b.textContent))) acts.append(btn('Order test or scan', 'btn-ghost btn-sm', () => procedureDialog({ patient }), 'scan'));
-  try {
-    const P = await api('/patients/' + pid + '/chart?log=0');
-    const pill = [...node.querySelectorAll('.banner .pill.info')].find(x => /Read-only file share/.test(x.textContent));
-    if (pill && P.access === 'hospital') pill.textContent = 'Hospital record (read only)';
-    const head = node.querySelector('.banner');
-    if (P.restricted && head) head.after(h(`<div class="callout warn small" style="margin-top:12px">${ic('shield', 15)}<div><b>Restricted record.</b> ${P.autoRestricted ? 'This patient has HIV on their problem list' : 'A treating doctor marked this record confidential'}: only the patient's own doctors can open it. Other hospital doctors, nurses and the pharmacy cannot.</div></div>`));
-    if (!P.readOnly && acts) {
-      if (P.autoRestricted) acts.append(h(`<span class="pill neutral">${ic('shield', 12)} Restricted</span>`));
-      else acts.append(btn(P.confidential ? 'Remove confidential' : 'Mark confidential', 'btn-ghost btn-sm', async () => {
-        if (!await confirmDialog(P.confidential ? 'Open this record to the hospital again?' : 'Mark this record confidential?', P.confidential ? 'Doctors and nurses at the hospital will be able to read it again.' : 'Only the patient\'s own doctors (you, their primary doctor and referrals) will be able to open it. Other hospital doctors, nurses and the pharmacy will not.', P.confidential ? 'Remove' : 'Mark confidential')) return;
-        await api('/patients/' + pid, { method: 'PATCH', body: { confidential: !P.confidential } }); toast(P.confidential ? 'Record opened to the hospital' : 'Record marked confidential'); render(); }, 'shield'));
-    }
-  } catch {}
   if (tab === 'summary') {
     try {
       const { procedures } = await api('/procedures?patientId=' + pid);

@@ -287,7 +287,7 @@ async function verificationGate(cardEl, signOutBtn) {
 NAV.owner = [
   { g: 'Platform' }, { r: 'dashboard', l: 'Overview', i: 'grid' }, { r: 'applications', l: 'Applications', i: 'badge', b: 'pending' }, { r: 'providers', l: 'Doctors & pharmacies', i: 'users' }, { r: 'users', l: 'All users', i: 'user' },
   { r: 'connections', l: 'Connected systems', i: 'link' },
-  { g: 'Oversight' }, { r: 'emails', l: 'Message log', i: 'mail' }, { r: 'activity', l: 'Activity log', i: 'clock' }, { r: 'notifications', l: 'Notifications', i: 'bell', b: 'unreadNotifications' },
+  { g: 'Oversight' }, { r: 'emails', l: 'Email log', i: 'mail' }, { r: 'activity', l: 'Activity log', i: 'clock' }, { r: 'notifications', l: 'Notifications', i: 'bell', b: 'unreadNotifications' },
   { g: 'Account' }, { r: 'profile', l: 'Profile', i: 'user' }, { r: 'security', l: 'Security', i: 'shield' }];
 (function extendNav() {
   const ins = (list, after, items) => { const i = list.findIndex(n => n.r === after); list.splice(i + 1, 0, ...items); };
@@ -707,7 +707,7 @@ OV.emails = async () => {
     : h(`<div class="callout warn" style="margin-bottom:16px">${ic('mail', 18)}<div><b>Email is not set up yet</b>, so messages are recorded here but not delivered. Add <code>BREVO_API_KEY</code> and <code>MAIL_FROM</code> in Render (recommended on Render's free plan, which blocks SMTP), or the <code>SMTP_</code> settings on a paid plan, then redeploy. Sign-in links are hidden in this log.</div></div>`);
   const st = s => ({ sent: '<span class="pill good">Sent</span>', not_configured: '<span class="pill neutral">Not sent</span>', failed: '<span class="pill crit">Failed</span>' }[s] || esc(s));
   const t = h(`<div class="card"><div class="table-wrap"><table class="t"><thead><tr><th>When</th><th>To</th><th>Subject</th><th>Status</th></tr></thead><tbody>${emails.map(e => `<tr><td class="tnum small">${fmtDT(e.at)}</td><td><b>${esc(e.toName)}</b><div class="small faint">${esc(e.to)}</div></td><td>${esc(e.subject)}<div class="small faint">${esc(e.preview || '').slice(0, 140)}</div></td><td>${st(e.status)}${e.error ? `<div class="small faint">${esc(e.error)}</div>` : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No emails yet</td></tr>'}</tbody></table></div></div>`);
-  return wrap(pageHead('Oversight', 'Message log', 'Every email, WhatsApp and SMS the platform sends: bookings, reminders, messages, results, prescriptions, approvals and security alerts.'), banner, t);
+  return wrap(pageHead('Oversight', 'Email log', 'Every email the platform sends: bookings, messages, results, prescriptions, approvals and security alerts.'), banner, t);
 };
 OV.users = async () => {
   const { users, total } = await api('/owner/users');
@@ -1254,10 +1254,11 @@ PV.book = async () => {
   return w;
 };
 const bookFree = (day, booked, clinicianId, kind) => {
-  const out = [], home = kind === 'Home visit', from = home ? 9 * 60 : 12 * 60, to = home ? 16 * 60 : 19 * 60 + 30, len = home ? 60 : 30;
-  for (let m = from; m <= to; m += 30) {
+  const out = [], home = kind === 'Home visit', len = home ? 60 : 30;
+  for (let m = SLOT_FIRST; m <= SLOT_LAST; m += 30) {
     const d = new Date(day); d.setHours(0, 0, 0, 0); d.setMinutes(m); const t = d.getTime();
     if (t < Date.now() + (home ? 3 * 36e5 : 20 * 6e4)) continue;
+    if (docAway(clinicianId, t, len)) continue;   // outside the doctor's hours, on a break or on time off
     if ((booked || []).some(b => b.clinicianId === clinicianId && t < b.start + Math.max(30, b.duration || 20) * 6e4 && b.start < t + len * 6e4)) continue;
     out.push(t);
   }
@@ -1424,8 +1425,8 @@ function drawBooking(box) {
     const homeDocs = S.meta.clinicians.filter(c => c.home && c.home.offered);
     box.append(h('<h2>How would you like to be seen?</h2>'));
     const vt = h(`<div class="opts two" style="margin-top:12px">
-      <button type="button" class="opt ${B.visitType === 'Video visit' ? 'on' : ''}" data-v="Video visit"><b>${ic('video', 16)} Video visit</b><span>From your phone or computer. Noon to 8 pm.</span></button>
-      <button type="button" class="opt ${B.visitType === 'Home visit' ? 'on' : ''}" data-v="Home visit" ${homeDocs.length ? '' : 'disabled'}><b>${ic('home', 16)} Home visit</b><span>${homeDocs.length ? 'A doctor comes to you. 9 am to 5 pm, call-out fee applies.' : 'No doctors offer home visits yet.'}</span></button></div>`);
+      <button type="button" class="opt ${B.visitType === 'Video visit' ? 'on' : ''}" data-v="Video visit"><b>${ic('video', 16)} Video visit</b><span>From your phone or computer, when your doctor is working.</span></button>
+      <button type="button" class="opt ${B.visitType === 'Home visit' ? 'on' : ''}" data-v="Home visit" ${homeDocs.length ? '' : 'disabled'}><b>${ic('home', 16)} Home visit</b><span>${homeDocs.length ? 'A doctor comes to you during their working hours. Call-out fee applies.' : 'No doctors offer home visits yet.'}</span></button></div>`);
     vt.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { if (b.disabled || B.visitType === b.dataset.v) return; B.visitType = b.dataset.v; B.clinicianId = null; B.start = null; drawBooking(box); });
     box.append(vt);
     if (B.visitType === 'Home visit') {
@@ -1442,7 +1443,7 @@ function drawBooking(box) {
     const docCard = (c, tag, why, at) => {
       const fee = (c.consultFee || 0) + (B.visitType === 'Home visit' && c.home ? c.home.amount : 0);
       const el = h(`<button type="button" class="docopt ${B.clinicianId === c.id ? 'on' : ''}"><span class="av"></span><span class="main"><span class="tag">${tag}</span><b>${esc(c.name)}</b><span class="small muted">${esc(c.specialty || 'Doctor')}${c.practiceName ? ' · ' + esc(c.practiceName) : ''}</span>
-        ${why ? `<span class="small why">${ic('spark', 12)} ${esc(why)}</span>` : ''}<span class="small">${at ? 'Earliest: <b>' + esc(dayLabel(at)) + ', ' + fmtTime(at) + '</b> · ' : ''}${c.publicHospital ? 'No charge (public hospital)' : money(fee) + (B.visitType === 'Home visit' ? ' incl. call-out' : '')}</span></span></button>`);
+        ${why ? `<span class="small why">${ic('spark', 12)} ${esc(why)}</span>` : ''}<span class="small">${at ? 'Earliest: <b>' + esc(dayLabel(at)) + ', ' + fmtTime(at) + '</b> · ' : ''}${money(fee)}${B.visitType === 'Home visit' ? ' incl. call-out' : ''}</span></span></button>`);
       el.querySelector('.av').replaceWith(avatarEl(c));
       el.onclick = () => { B.clinicianId = c.id; B.start = null; drawBooking(box); };
       return el;
@@ -1491,9 +1492,9 @@ function drawBooking(box) {
           ${B.photos.length ? `<div class="kv"><span>Photos</span><b>${B.photos.length} attached</b></div>` : ''}</div>
         <div class="card-pad" style="background:var(--surface-2);border-radius:12px">
           <div class="kv"><span>Insurance</span><b>${esc(B.me.insurer || 'Self-pay')}</b></div>
-          ${cl.publicHospital ? `<div class="kv"><span>Consultation fee</span><b>No charge</b></div><p class="small muted" style="margin-top:6px">${esc(cl.practiceName || 'This')} is a public hospital: there is no charge for the visit. Tests and scans may have a hospital charge.</p></div></div></div>` : `<div class="kv"><span>Consultation fee</span><b>${money(fee)}</b></div>${home ? `<div class="kv"><span>Home visit call-out</span><b>${money(callout)}</b></div>` : ''}
+          <div class="kv"><span>Consultation fee</span><b>${money(fee)}</b></div>${home ? `<div class="kv"><span>Home visit call-out</span><b>${money(callout)}</b></div>` : ''}
           <div class="kv"><span>Your estimated cost</span><b style="color:var(--accent-d)">${money(est)}</b></div>
-          <p class="small muted" style="margin-top:6px">${self ? 'You will be billed after the visit.' : 'Your insurer usually covers ' + S.meta.coveragePct + '% of the consultation. '}${home ? 'The call-out fee is paid by you. ' : ''}The final amount depends on the visit.</p></div></div></div>`}`));
+          <p class="small muted" style="margin-top:6px">${self ? 'You will be billed after the visit.' : 'Your insurer usually covers ' + S.meta.coveragePct + '% of the consultation. '}${home ? 'The call-out fee is paid by you. ' : ''}The final amount depends on the visit.</p></div></div></div>`));
     box.append(nav(() => step(3), 'Confirm booking', async () => {
       try {
         const { appointment } = await api('/appointments', { body: { start: B.start, reason: B.reason.trim() || B.cat, category: B.cat, intake: B.answers, summary: B.summary, triage: B.triage, clinicianId: B.clinicianId,

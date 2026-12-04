@@ -9,9 +9,9 @@ IC.pulse = '<path d="M3 12h4l3-7 4 14 3-7h4"/>';
 IC.server = '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>';
 
 const HV = {}, NV = {}, IV = {}, KV = {};   // KV: admissions staff at a hospital (bookings only)
-window.ROLE_KEY = u => u.role === 'admin' && u.orgKind === 'hospital' ? 'hdesk' : u.role === 'pharmacist' && u.orgKind === 'government' ? 'gpharm' : u.role === 'clinician' && u.orgKind === 'hospital' ? 'hdoc' : u.role;
+window.ROLE_KEY = u => u.role === 'admin' && u.orgKind === 'hospital' ? 'hdesk' : u.role === 'pharmacist' && u.orgKind === 'government' ? 'gpharm' : u.role;
 window.ROLE_VIEWS = { hospadmin: HV, nurse: NV, itstaff: IV, hdesk: KV };
-window.ROLE_LABEL = { hospadmin: 'Hospital admin', nurse: 'Nursing', itstaff: 'IT support', hdesk: 'Admissions', gpharm: 'Govt pharmacy', hdoc: 'Public hospital doctor' };
+window.ROLE_LABEL = { hospadmin: 'Hospital admin', nurse: 'Nursing', itstaff: 'IT support', hdesk: 'Admissions', gpharm: 'Govt pharmacy' };
 window.ROLE_FOOT = {
   hospadmin: u => `<b>${esc(u.name)}</b><br>${esc(u.title || 'Hospital administrator')} · ${esc(u.orgName || '')}<br><span class="faint">You manage facilities and staff. Patient records stay with the care team.</span>`,
   nurse: u => `<b>${esc(u.name)}${u.credentials ? ', ' + esc(u.credentials) : ''}</b><br>${esc(u.title || 'Nurse')}${u.facilityName ? ' · ' + esc(u.facilityName) : ''}<br><span class="faint">You read the full medical record. Billing is not shown.</span>`,
@@ -21,7 +21,7 @@ window.ROLE_FOOT = {
 };
 const ACCOUNT_NAV = [{ g: 'Account' }, { r: 'notifications', l: 'Notifications', i: 'bell', b: 'unreadNotifications' }, { r: 'profile', l: 'Profile', i: 'user' }, { r: 'security', l: 'Security', i: 'shield' }];
 NAV.hospadmin = [{ g: 'Hospital' }, { r: 'dashboard', l: 'Overview', i: 'grid' }, { r: 'facilities', l: 'Network', i: 'building' }, { r: 'staff', l: 'Staff', i: 'users' },
-  { r: 'charges', l: 'Charges', i: 'coin' }, { r: 'activity', l: 'Staff activity', i: 'clock' }, ...ACCOUNT_NAV];
+  { r: 'activity', l: 'Staff activity', i: 'clock' }, ...ACCOUNT_NAV];
 NAV.nurse = [{ g: 'Nursing' }, { r: 'dashboard', l: 'Today', i: 'cal', b: 'toCheckIn' }, { r: 'patients', l: 'Patients', i: 'users' }, { r: 'procedures', l: 'Tests & scans', i: 'scan' }, ...ACCOUNT_NAV];
 NAV.hdesk = [{ g: 'Admissions' }, { r: 'dashboard', l: 'Today', i: 'grid' }, { r: 'schedule', l: 'Appointments', i: 'cal', b: 'toCheckIn' }, { r: 'procedures', l: 'Tests & scans', i: 'scan' }, { r: 'patients', l: 'Patients', i: 'users' }, ...ACCOUNT_NAV];
 NAV.itstaff = [{ g: 'IT support' }, { r: 'dashboard', l: 'System status', i: 'server', b: 'systemAlerts' }, { r: 'accounts', l: 'Staff accounts', i: 'users', b: 'locked' },
@@ -221,13 +221,13 @@ NV.patients = async () => {
     tb.innerHTML = '';
     patients.filter(p => !q || (p.name + ' ' + p.mrn).toLowerCase().includes(q.toLowerCase())).forEach(p => {
       const r = h(`<tr class="click"><td><b>${esc(p.name)}</b>${p.sample ? ' <span class="pill neutral">Sample</span>' : ''}<div class="small faint">${esc(p.mrn)}${p.age != null ? ' · ' + p.age + ' y' : ''}${p.sex ? ' · ' + esc(p.sex) : ''}</div></td><td class="small">${esc(p.primaryDoctor)}</td>
-        <td>${p.restricted ? '<span class="pill neutral">Restricted record</span> ' : ''}${p.allergies.length ? p.allergies.map(a => `<span class="chip allergy">${esc(a)}</span>`).join(' ') : '<span class="small faint">None recorded</span>'}</td><td class="small">${p.lastVitals ? rel(p.lastVitals) : '-'}</td></tr>`);
-      r.onclick = () => p.restricted ? toast('This record is restricted to the patient\'s own doctors. Ask the attending doctor.', true) : go('patient/' + p.id); tb.append(r);
+        <td>${p.allergies.length ? p.allergies.map(a => `<span class="chip allergy">${esc(a)}</span>`).join(' ') : '<span class="small faint">None recorded</span>'}</td><td class="small">${p.lastVitals ? rel(p.lastVitals) : '-'}</td></tr>`);
+      r.onclick = () => go('patient/' + p.id); tb.append(r);
     });
     if (!tb.children.length) tb.append(h('<tr><td colspan="4" class="muted">No patients match.</td></tr>'));
   };
   search.oninput = () => draw(search.value.trim()); draw('');
-  return wrap(pageHead('Nursing', 'Patients', 'Patients under the care of the hospital\'s doctors.', [search, btn('Register patient', 'btn-primary', () => registerPatientDialog(p => go('patient/' + p.id)), 'plus')]), t);
+  return wrap(pageHead('Nursing', 'Patients', 'Patients under the care of the hospital\'s doctors.', [search]), t);
 };
 NV.patient = async pid => {
   const C = await api('/hospital/nurse/patients/' + pid), p = C.patient;
@@ -417,20 +417,4 @@ IV.dashboard = async () => {
   const c = card('Recent errors', h(`<div class="card-body"><p class="small muted">${errors.length ? errors.length + ' error' + (errors.length === 1 ? '' : 's') + ' recorded in the last 7 days. The latest: ' + esc(errors[0].message) : 'No errors recorded in the last 7 days.'}</p></div>`), linkAct('Report a problem', '#/support'));
   const col = node.querySelector('.grid .stack:last-child'); if (col) col.append(c); else node.append(c);
   return node;
-};
-
-/* ---------- hospital administrator: charges for tests, scans and treatment ---------- */
-HV.charges = async () => {
-  const C = await api('/hospital/charges'), t = C.totals;
-  const k = h('<div class="kpis"></div>');
-  k.append(kpiH('Charged, 30 days', money(t.billed), t.count + ' tests and treatments', 'coin', '#/charges'), kpiH('Paid', money(t.paid), 'At the admissions desk', 'check', '#/charges'),
-    kpiH('Not paid yet', money(t.unpaid), 'Booked or done, not paid', 'clock', '#/charges', t.unpaid ? 'attn' : ''), kpiH('Waived', money(t.waived), 'Exemptions recorded at the desk', 'shield', '#/charges'));
-  const cats = [...new Set(C.services.map(s => s.cat))];
-  const f = h(`<form class="card"><div class="card-head"><h3>Price list</h3><span class="small muted">EC$. Enter 0 for no charge.</span></div><div class="table-wrap"><table class="t"><thead><tr><th>Test or treatment</th><th class="num">Price (EC$)</th><th class="num">30 days</th><th class="num">Paid</th><th class="num">Not paid</th></tr></thead><tbody>
-    ${cats.map(c => `<tr><td colspan="5" class="small faint" style="font-weight:700;padding-top:14px">${esc(c)}</td></tr>` + C.services.filter(s => s.cat === c).map(s => `<tr><td><b>${esc(s.name)}</b></td><td class="num"><input type="number" min="0" step="0.01" data-code="${s.code}" value="${s.price}" style="max-width:120px;text-align:right" aria-label="Price for ${esc(s.name)}"></td><td class="num tnum">${s.count}</td><td class="num tnum">${money(s.paid)}</td><td class="num tnum">${money(s.unpaid)}</td></tr>`).join('')).join('')}
-    </tbody></table></div><div class="card-body"><div class="field" style="margin-top:0"><label for="ch_note">Note for staff and patients</label><input type="text" id="ch_note" maxlength="400" value="${esc(C.note)}"></div>
-    <button class="btn btn-primary" type="submit">Save prices</button></div></form>`);
-  f.onsubmit = async e => { e.preventDefault(); const prices = {}; f.querySelectorAll('input[data-code]').forEach(i => { prices[i.dataset.code] = i.value; });
-    try { await api('/hospital/charges', { method: 'PUT', body: { prices, note: val(f, '#ch_note') } }); toast('Prices saved. New bookings use them.'); render(); } catch (x) { toast(x.message, true); } };
-  return wrap(pageHead('Hospital', 'Charges', 'A public hospital does not charge for doctors\' visits. Set what patients pay for tests, scans and treatment; admissions take payment or record an exemption at the desk. Totals only: no patient names.'), k, h('<div style="height:16px"></div>'), f);
 };
