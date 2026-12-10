@@ -1782,6 +1782,25 @@ async function bootstrapOwner() {
   }
 }
 
+/* Demo accounts for Kensuke (partner review): a doctor with his own practice, a patient of that doctor, a pharmacy
+   and a platform admin (owner role). Created once, never overwritten; they share one password given to the owner
+   separately (only its hash is stored here). The admin account must choose a new password at first sign-in. */
+const KENSUKE_HASH = '$2a$12$NREZZc6BJDkmoWj2SBW.XepU1mVinc4IUtgLZDmgY8NAQXV4QWik6';
+function seedKensuke() {
+  if (db.userByEmail('kensuke.doctor@demo.gd')) return;
+  const now = Date.now(), base = { status: 'active', demoAccount: true, emailNotifications: false, passHash: KENSUKE_HASH, createdAt: now };
+  const pr = db.insert('practices', { id: db.id('pr'), name: 'Kensuke Demo Practice', status: 'approved', approvedAt: now, createdAt: now });
+  const doc = db.insert('users', { id: db.id('u'), role: 'clinician', email: 'kensuke.doctor@demo.gd', name: 'Dr. Kensuke (Demo)', credentials: 'MD', specialty: 'Family Medicine', licenceNumber: 'GMDC-DEMO-001', practiceId: pr.id, ...base });
+  db.update('practices', pr.id, { ownerId: doc.id });
+  const ph = db.insert('pharmacies', { id: db.id('ph'), name: 'Kensuke Demo Pharmacy', address: "Grand Anse, St. George's", regNumber: 'PH-DEMO-01', status: 'approved', approvedAt: now, createdAt: now });
+  const phu = db.insert('users', { id: db.id('u'), role: 'pharmacist', email: 'kensuke.pharmacy@demo.gd', name: 'Kensuke (Demo Pharmacist)', credentials: 'RPh', title: 'Pharmacy Manager', pharmacyId: ph.id, pharmacy: ph.name, ...base });
+  db.update('pharmacies', ph.id, { ownerId: phu.id });
+  db.insert('users', { id: db.id('u'), role: 'patient', email: 'kensuke.patient@demo.gd', name: 'Kensuke (Demo Patient)', dob: '1985-04-12', sex: 'Male', phone: '', address: "St. George's, Grenada", mrn: 'TG-DEMO-K1',
+    primaryClinicianId: doc.id, preferredPharmacy: ph.name, immunizations: [], vitals: [], conditions: [], allergies: [], meds: [], ...base });
+  db.insert('users', { id: db.id('u'), role: 'owner', email: 'kensuke.admin@demo.gd', name: 'Kensuke (Platform Admin)', title: 'Platform Admin (demo)', mustChangePassword: true, ...base });
+  console.log('  Demo accounts for Kensuke added (doctor, patient, pharmacy, admin)');
+}
+
 /* Beta: every patient, doctor and pharmacy gets sample data once (added on top of anything already there). */
 function backfillSamples() {
   if (!SAMPLE.enabled) return;
@@ -1795,7 +1814,7 @@ function backfillSamples() {
   });
   if (n) console.log('  Sample data added to ' + n + ' existing account' + (n === 1 ? '' : 's'));
 }
-db.ready.then(bootstrapOwner).then(() => HOSP.seed({ passHash: DEMO_HOSPITAL_HASH })).then(() => HOSP.upgrade({ passHash: DEMO_HOSPITAL_HASH, PROC })).then(backfillSamples).then(() => VIDEO.init()).then(() => server.listen(PORT, () => {
+db.ready.then(bootstrapOwner).then(() => HOSP.seed({ passHash: DEMO_HOSPITAL_HASH })).then(() => HOSP.upgrade({ passHash: DEMO_HOSPITAL_HASH, PROC })).then(seedKensuke).then(backfillSamples).then(() => VIDEO.init()).then(() => server.listen(PORT, () => {
   console.log(`\n  Telecare Grenada running:  ${BASE_URL}`);
   console.log('  Email: ' + (mailer.configured ? 'sending via ' + mailer.provider + ' (' + mailer.from + ')' : 'not configured (emails are recorded in the owner\'s Email log only)'));
   console.log('  Two-step verification required for: ' + REQUIRE_MFA + '\n');

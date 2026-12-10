@@ -35,6 +35,10 @@ Allergies patients report for themselves are added to their record and marked "R
 
 **Medical history.** In **My health**, patients record their blood type, illnesses, current medicines, allergies, family history, operations, smoking, alcohol and pregnancy. They can also upload past records. Doctors see this in the chart, and it is included in the FHIR record (blood type as LOINC 882-1, family history as FamilyMemberHistory).
 
+## Demo accounts for Kensuke (partner review)
+
+Four accounts are added the first time this version starts (never twice, never overwritten): a doctor with his own practice (Kensuke Demo Practice), a patient of that doctor, a pharmacy (Kensuke Demo Pharmacy) and a platform admin with the owner role. All four share one password, given to the owner separately; only its hash is in the code. The admin account must choose a new password at first sign-in. To remove them, disable the four accounts from the owner console.
+
 ## Doctor working hours and time off
 
 Each doctor sets their own availability in **Hours & time off** (Practice menu):
