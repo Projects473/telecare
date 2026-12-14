@@ -1,3 +1,4 @@
+/*! Telecare © 2026 Savvy Tech (Greg Hosten), Grenada. All rights reserved. Confidential and proprietary; closed beta. */
 /* Telecare Grenada: role-based app shell (patient portal, clinician workspace, front desk). Base layer; the modern refresh and mobile app layer are at the end. */
 :root{
   --bg:#eef2f1; --surface:#fff; --surface-2:#eef3f2; --surface-3:#e3ebe9; --fg:#15211f; --fg-muted:#5c6670; --fg-faint:#8a949c;
@@ -753,3 +754,25 @@ body.noscroll{overflow:hidden}
 .calldock .stage .awaynote{font-size:10.5px;padding:5px 7px;left:6px;right:6px;bottom:6px}
 /* v5.26: the picture-in-picture player stays on the page (tiny and see-through) so the browser can float it */
 .pipvid{position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:.01;pointer-events:none;z-index:1}
+
+/* ---- closed beta (v5.33) ---- */
+.terms-box{margin-top:14px;max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:12px;padding:12px 14px;background:var(--surface-2);font-size:12.5px;line-height:1.5;color:var(--fg-muted)}
+.terms-box.tall{max-height:46vh}
+.terms-box .terms-title{display:block;color:var(--fg);font-size:13.5px;margin-bottom:6px}
+.terms-box h4{margin:10px 0 2px;font-size:12.5px;color:var(--fg)}
+.terms-box p{margin:0 0 4px}.terms-box ul{margin:2px 0 4px;padding-left:18px}
+.terms-agree{align-items:flex-start;font-size:13px;line-height:1.45}
+.terms-agree input{margin-top:3px;flex:none}
+.hp{position:absolute!important;left:-10000px!important;top:auto;width:1px;height:1px;overflow:hidden}
+#tcWatermark{position:fixed;inset:0;z-index:2147483000;pointer-events:none;background-repeat:repeat;user-select:none}
+@media print{#tcWatermark{display:block!important;position:fixed}}
+.copy-note{margin-top:10px;font-size:11px;color:var(--fg-faint,var(--fg-muted));opacity:.85}
+.welcome-back{position:fixed;top:72px;left:50%;transform:translateX(-50%);z-index:90;display:flex;gap:10px;align-items:center;background:var(--accent);color:#fff;padding:12px 18px;border-radius:999px;box-shadow:0 10px 30px rgba(0,0,0,.18);font-size:15px;animation:rise .25s ease;transition:opacity .6s,transform .6s}
+.welcome-back.out{opacity:0;transform:translate(-50%,-10px)}
+.welcome-first{text-align:center}
+.welcome-first .wf-ic{width:56px;height:56px;border-radius:16px;background:var(--accent);display:grid;place-items:center;margin:2px auto 10px}
+.welcome-first .wf-ic svg{width:30px;height:30px}
+.welcome-first h2{margin:0 0 4px}
+.welcome-first ul{list-style:none;padding:0;margin:14px auto 0;text-align:left;max-width:360px;display:grid;gap:8px}
+.welcome-first li{display:flex;gap:8px;align-items:center}.welcome-first li svg{color:var(--good);flex:none}
+.welcome-first .callout{text-align:left}

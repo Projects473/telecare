@@ -1,3 +1,5 @@
+/*! Telecare © 2026 Savvy Tech (Greg Hosten), Grenada. All rights reserved. Confidential and proprietary; closed beta.
+    Copying, redistribution, reverse engineering or reuse of any part of this code is prohibited. */
 /* Telecare Grenada: hospital network workspaces.
    Hospital administrator (HV), nurse (NV) and IT support (IV). Hospital doctors use the doctor workspace and
    admissions staff use the front-desk tools. The server decides what each role can see; these menus follow it. */

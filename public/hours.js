@@ -1,3 +1,5 @@
+/*! Telecare © 2026 Savvy Tech (Greg Hosten), Grenada. All rights reserved. Confidential and proprietary; closed beta.
+    Copying, redistribution, reverse engineering or reuse of any part of this code is prohibited. */
 /* Telecare Grenada: doctors set their own working hours and block off time (vacation, conferences, sick days).
    Patients and the front desk only see times inside these hours. Rules match schedule.js on the server. */
 (function navHours() {

@@ -1,4 +1,6 @@
 "use strict";
+/*! Telecare © 2026 Savvy Tech (Greg Hosten), Grenada. All rights reserved. Confidential and proprietary; closed beta.
+    Copying, redistribution, reverse engineering or reuse of any part of this code is prohibited. */
 /* Telecare Grenada v5: sign-in and registration, provider verification, owner console, profiles and photos,
    patient documents and health files, doctor fees, organisation staff and notifications.
    Loaded after app.js and uses its helpers (h, esc, ic, api, btn, card, wrap, modal, ...). */
@@ -102,13 +104,13 @@ function renderAuth() {
       <div><h1>Your doctor, your pharmacy and your records, in one secure place.</h1>
         <p>See a Grenadian physician by video, message your care team, check test results, and have prescriptions sent straight to the pharmacy network.</p>
         <ul><li>${ic('video')} Video visits with verified local physicians</li><li>${ic('badge')} Every doctor and pharmacy checked against their council registration</li><li>${ic('pill')} Prescriptions sent to every pharmacy automatically</li><li>${ic('mail')} Updates in the app and by email</li><li>${ic('shield')} Encrypted, access-controlled and fully audited</li></ul></div>
-      <p class="small" style="color:#9fd8ce">For medical emergencies, call 911.</p>
+      <p class="small" style="color:#9fd8ce">For medical emergencies, call 911.<br><span style="opacity:.85">© 2026 Savvy Tech. All rights reserved. Telecare is a confidential closed beta; copying or sharing any part of it is prohibited.</span></p>
     </div>
     <div class="auth-form"><div class="auth-card" id="authCard"></div></div></div>`));
   const cardEl = $('#authCard');
   const clearUrl = () => history.replaceState(null, '', location.pathname);
   async function loadDir() { if (!directory) { try { directory = await api('/directory', { quiet: true }); } catch { directory = { clinicians: [], insurers: INSURERS }; } } }
-  function finish(r) { S.user = r.user; S.authNotice = null; clearUrl(); if (r.gate) return showGate(r.gate); startApp(); }
+  function finish(r) { S.user = r.user; S.greeting = r.greeting || null; S.authNotice = null; clearUrl(); if (r.gate) return showGate(r.gate); startApp(); }
   const errEl = msg => h(`<div class="err">${esc(msg)}</div>`);
 
   function drawMfa() {
@@ -196,12 +198,20 @@ function renderAuth() {
       form.append(h(`<p class="small muted" style="margin-top:10px">${ic('badge', 12)} Register as the pharmacy's manager. Once approved, you add the pharmacists who work at your pharmacy yourself.</p>`));
     }
     if (mode === 'register') form.append(h(`<p class="small faint" style="margin-top:10px">Front-desk staff are invited by their doctor, and pharmacists by their pharmacy, so they do not register here.</p>`));
+    if (mode === 'register') {
+      form.append(termsBox(directory.terms));
+      form.append(h(`<label class="check terms-agree" style="margin-top:10px"><input type="checkbox" id="a_terms"> <span>${esc(directory.terms.agree)}</span></label>`));
+      form.append(h(`<div class="hp" aria-hidden="true"><label for="a_web">Leave this empty</label><input id="a_web" type="text" tabindex="-1" autocomplete="off"></div>`));
+      if (directory.betaApproval && role === 'patient') form.append(h(`<p class="small muted" style="margin-top:8px">${ic('shield', 12)} Every new account is verified by the Telecare team before access is given. We will email you when yours is approved.</p>`));
+    }
+    const formStart = Date.now();
     const errBox = h('<div></div>'); form.append(errBox);
     const submit = h(`<button type="submit" class="btn btn-primary btn-lg full" style="margin-top:18px">${mode === 'login' ? 'Sign in' : role === 'patient' ? 'Create account' : 'Submit application'}</button>`);
     form.append(submit);
     form.onsubmit = async e => {
       e.preventDefault(); errBox.innerHTML = '';
       const file = getFile ? getFile() : null;
+      if (mode === 'register' && !$('#a_terms', form).checked) return errBox.append(errEl('Please read the beta notice and tick the box to agree to it.'));
       if (mode === 'register' && role !== 'patient' && !file && directory.requireCertificates) return errBox.append(errEl(role === 'clinician' ? 'Attach your medical practice certificate.' : 'Attach your proof of pharmacy registration.'));
       if (file && file.size > 8 * 1024 * 1024) return errBox.append(errEl('That file is larger than 8 MB.'));
       submit.disabled = true;
@@ -210,7 +220,8 @@ function renderAuth() {
         let r;
         if (mode === 'login') r = await api('/login', { body, quiet: true });
         else r = await api('/register', { quiet: true, body: { ...body, role, name: val(form, '#a_name'), dob: val(form, '#a_dob'), insurer: val(form, '#a_ins'), clinicianId: val(form, '#a_doc'),
-          specialty: val(form, '#a_spec'), practiceName: val(form, '#a_prac'), licenceNumber: val(form, '#a_lic'), pharmacyName: val(form, '#a_ph'), regNumber: val(form, '#a_reg'), address: val(form, '#a_addr') } });
+          specialty: val(form, '#a_spec'), practiceName: val(form, '#a_prac'), licenceNumber: val(form, '#a_lic'), pharmacyName: val(form, '#a_ph'), regNumber: val(form, '#a_reg'), address: val(form, '#a_addr'),
+          acceptTerms: $('#a_terms', form).checked, termsVersion: directory.terms.version, website: $('#a_web', form).value, formMs: Date.now() - formStart } });
         if (r.mfaRequired) { ticket = r.ticket; drawMfa(); return; }
         if (file) { submit.textContent = 'Uploading certificate…';
           try { await uploadFile('/documents?category=' + encodeURIComponent(role === 'clinician' ? 'Medical practice certificate' : 'Pharmacy registration certificate') + '&filename=' + encodeURIComponent(file.name), file); }
@@ -230,9 +241,15 @@ function showGate(kind) {
   const wrapEl = h(`<div class="auth" style="grid-template-columns:1fr"><div class="auth-form"><div class="auth-card${kind === 'verification' ? ' wide' : ''}"></div></div></div>`);
   root.append(wrapEl);
   const cardEl = wrapEl.querySelector('.auth-card');
-  const done = async () => { const me = await api('/me'); S.user = me.user; if (me.gate) return showGate(me.gate); startApp(); };
+  const done = async () => { const me = await api('/me'); S.user = me.user; S.greeting = me.greeting || S.greeting; if (me.gate) return showGate(me.gate); startApp(); };
   const signOutBtn = () => { const out = h(`<button class="linkbtn" style="margin-top:16px">Sign out</button>`); out.onclick = async () => { try { await api('/logout', { method: 'POST', quiet: true }); } catch {} S.user = null; renderAuth(); }; return out; };
-  if (kind === 'password') {
+  if (kind === 'hold') {
+    const x = (S.user && S.user.accessHold) || {}, rev = x.kind === 'revoked';
+    cardEl.append(h(`<div><span class="eyebrow" style="color:var(--crit)">${ic('alert', 13)} ${rev ? 'Access revoked' : 'Access suspended'}</span><h1 style="margin-top:6px">${rev ? 'Your access has been revoked' : 'Your access is suspended'}</h1>
+      <p class="muted" style="margin-top:6px">${rev ? 'The Telecare team ended your access to Telecare. Your obligations under the beta confidentiality and copyright notice continue.' : 'The Telecare team has paused your access' + (x.until ? ' until <b>' + esc(fmtDT(x.until)) + '</b>' : '') + '. Your information is safe and unchanged.'}</p>
+      ${x.reason ? `<div class="callout crit" style="margin-top:14px">${ic('alert', 18)}<div><b>Reason</b><br>${esc(x.reason)}</div></div>` : ''}
+      <p class="small muted" style="margin-top:12px">Contact the Telecare team if you think this is a mistake.</p></div>`));
+  } else if (kind === 'password') {
     cardEl.append(h(`<div><span class="eyebrow">${ic('shield', 13)} Security</span><h1 style="margin-top:6px">Set your own password</h1><p class="muted" style="margin-top:4px">Choose a new password before continuing.</p></div>`));
     const f = h(`<form novalidate><div class="field"><label for="g_cur">Current password</label><input id="g_cur" type="password" autocomplete="current-password"></div>
       <div class="field"><label for="g_new">New password</label><input id="g_new" type="password" autocomplete="new-password" placeholder="${pwRules}"></div>
@@ -246,10 +263,47 @@ function showGate(kind) {
     cardEl.append(h(`<div><span class="eyebrow">${ic('shield', 13)} Security</span><h1 style="margin-top:6px">Turn on two-step verification</h1><p class="muted" style="margin-top:4px">Your account requires a code from an authenticator app every time you sign in.</p></div>`));
     const box = h('<div style="margin-top:14px"></div>'); cardEl.append(box);
     mfaSetupInto(box, done);
+  } else if (kind === 'terms') {
+    cardEl.classList.add('wide');
+    cardEl.append(h(`<div><span class="eyebrow">${ic('shield', 13)} Before you continue</span><h1 style="margin-top:6px">Please read and agree</h1><p class="muted" style="margin-top:4px">Telecare is a confidential closed beta. You need to agree to this notice to use your account.</p></div>`));
+    const f = h('<form novalidate></form>');
+    api('/terms').then(({ terms }) => {
+      f.append(termsBox(terms, true), h(`<label class="check terms-agree" style="margin-top:12px"><input type="checkbox" id="g_terms"> <span>${esc(terms.agree)}</span></label>`), h('<div id="gt_err"></div>'),
+        h(`<button class="btn btn-primary btn-lg full" type="submit" style="margin-top:16px">I agree, continue</button>`));
+      f.onsubmit = async e => { e.preventDefault(); const err = f.querySelector('#gt_err'); err.innerHTML = '';
+        if (!$('#g_terms', f).checked) return err.append(h('<div class="err">Tick the box to agree to the notice.</div>'));
+        try { const r = await api('/terms/accept', { body: { accept: true, version: terms.version } }); S.user = r.user; S.greeting = r.greeting || S.greeting; if (r.gate) return showGate(r.gate); startApp(); } catch (x) { err.append(h(`<div class="err">${esc(x.message)}</div>`)); } };
+    }).catch(x => f.append(h(`<div class="err">${esc(x.message)}</div>`)));
+    cardEl.append(f);
+  } else if (kind === 'beta') {
+    return betaGate(cardEl, signOutBtn);
   } else if (kind === 'suspended') {
     cardEl.append(h(`<div><span class="eyebrow" style="color:var(--crit)">${ic('alert', 13)} Access paused</span><h1 style="margin-top:6px">Your access has been suspended</h1>
       <p class="muted" style="margin-top:6px">${S.user && S.user.role === 'pharmacist' && !S.user.isOrgOwner ? 'Your pharmacy\'s access to Telecare Grenada is paused.' : S.user && S.user.role === 'admin' ? 'Your practice\'s access to Telecare Grenada is paused.' : 'Your organisation\'s access to Telecare Grenada was revoked by the platform owner.'} Patient records are safe and unchanged. Contact Telecare Grenada if you think this is a mistake.</p></div>`));
   } else return verificationGate(cardEl, signOutBtn);
+  cardEl.append(signOutBtn());
+}
+/* the beta notice, shown at sign-up and whenever it changes */
+function termsBox(t, tall) {
+  return h(`<div class="terms-box${tall ? ' tall' : ''}" tabindex="0" role="region" aria-label="${esc(t.title)}"><b class="terms-title">${esc(t.title)}</b><p>${esc(t.intro)}</p>${t.sections.map(s => `<h4>${esc(s.h)}</h4>${s.p ? `<p>${esc(s.p)}</p>` : ''}${s.list ? `<ul>${s.list.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}`).join('')}<p class="faint">Notice version ${esc(t.version)}</p></div>`);
+}
+/* new beta sign-ups wait here until the owner verifies them */
+async function betaGate(cardEl, signOutBtn) {
+  let v;
+  try { v = await api('/beta/status'); } catch (x) { cardEl.append(h(`<div class="err">${esc(x.message)}</div>`), signOutBtn()); return; }
+  const st = v.status;
+  const head = st === 'declined' ? ['Not approved', 'Your beta request was not approved', 'Thank you for your interest in Telecare. We are not able to approve your request at this time. The beta has a limited number of places.']
+    : st === 'revoked' ? ['Access revoked', 'Your beta access was revoked', 'Your access to Telecare was ended by the Telecare team. Your obligations under the beta confidentiality and copyright notice continue.']
+    : ['Verification', 'Thanks for signing up, ' + (S.user.signupName || S.user.name).split(' ')[0], 'The Telecare team verifies every new account before access is given. We will email you as soon as yours is approved, and you will see a welcome message the first time you sign in after that.'];
+  cardEl.append(h(`<div><span class="eyebrow"${st === 'pending' ? '' : ' style="color:var(--crit)"'}>${ic(st === 'pending' ? 'shield' : 'alert', 13)} ${head[0]}</span><h1 style="margin-top:6px">${esc(head[1])}</h1><p class="muted" style="margin-top:6px">${esc(head[2])}</p></div>`));
+  if (st === 'pending') cardEl.append(h(`<div class="vsteps" style="margin-top:14px"><div class="vs done"><span>${ic('check', 13)}</span>Account created</div><div class="vs done"><span>${ic('check', 13)}</span>Notice accepted</div><div class="vs on"><span>3</span>Verification</div><div class="vs"><span>4</span>Access granted</div></div>`));
+  if (v.note) cardEl.append(h(`<div class="callout ${st === 'pending' ? 'warn' : 'crit'}" style="margin-top:14px">${ic('alert', 18)}<div><b>Note from the Telecare team</b><br>${esc(v.note)}</div></div>`));
+  cardEl.append(h(`<div class="kvbox" style="margin-top:14px"><div class="kv"><span>Signed up</span><b>${fmtDate(v.appliedAt)}</b></div>${v.doctor ? `<div class="kv"><span>Preferred doctor</span><b>${esc(v.doctor)}</b></div>` : ''}<div class="kv"><span>Notice accepted</span><b>${v.termsAcceptedAt ? fmtDT(v.termsAcceptedAt) : '-'}</b></div></div>`));
+  if (st === 'pending') {
+    const acts = h('<div class="row" style="gap:10px;margin-top:16px;flex-wrap:wrap"></div>');
+    acts.append(btn('Check status', 'btn-primary', async () => { const me = await api('/me'); S.user = me.user; S.greeting = me.greeting || null; if (!me.gate) startApp(); else { toast('Still waiting for verification'); showGate(me.gate); } }, 'clock'));
+    cardEl.append(acts);
+  }
   cardEl.append(signOutBtn());
 }
 async function verificationGate(cardEl, signOutBtn) {
@@ -279,13 +333,13 @@ async function verificationGate(cardEl, signOutBtn) {
   cardEl.append(up);
   const acts = h('<div class="row" style="gap:10px;margin-top:16px;flex-wrap:wrap"></div>');
   if (rejected) acts.append(btn('Resubmit for review', 'btn-primary', async () => { await api('/verification/resubmit', { method: 'POST' }); toast('Resubmitted. We will email you when it is reviewed.'); showGate('verification'); }, 'send'));
-  acts.append(btn('Check status', 'btn-ghost', async () => { const me = await api('/me'); S.user = me.user; if (!me.gate) { toast('You are approved. Welcome to Telecare Grenada.'); startApp(); } else showGate(me.gate); }, 'clock'));
+  acts.append(btn('Check status', 'btn-ghost', async () => { const me = await api('/me'); S.user = me.user; S.greeting = me.greeting || null; if (!me.gate) startApp(); else showGate(me.gate); }, 'clock'));
   cardEl.append(acts, signOutBtn());
 }
 
 /* ======================= navigation (v5) ======================= */
 NAV.owner = [
-  { g: 'Platform' }, { r: 'dashboard', l: 'Overview', i: 'grid' }, { r: 'applications', l: 'Applications', i: 'badge', b: 'pending' }, { r: 'providers', l: 'Doctors & pharmacies', i: 'users' }, { r: 'users', l: 'All users', i: 'user' },
+  { g: 'Platform' }, { r: 'dashboard', l: 'Overview', i: 'grid' }, { r: 'beta', l: 'Beta sign-ups', i: 'shield', b: 'betaPending' }, { r: 'applications', l: 'Applications', i: 'badge', b: 'pending' }, { r: 'providers', l: 'Doctors & pharmacies', i: 'users' }, { r: 'users', l: 'All users', i: 'user' },
   { r: 'connections', l: 'Connected systems', i: 'link' },
   { g: 'Oversight' }, { r: 'emails', l: 'Email log', i: 'mail' }, { r: 'activity', l: 'Activity log', i: 'clock' }, { r: 'notifications', l: 'Notifications', i: 'bell', b: 'unreadNotifications' },
   { g: 'Account' }, { r: 'profile', l: 'Profile', i: 'user' }, { r: 'security', l: 'Security', i: 'shield' }];
@@ -299,7 +353,7 @@ NAV.owner = [
   ins(NAV.pharmacist, 'dashboard', [{ r: 'team', l: 'Pharmacists', i: 'users' }]);
   ins(NAV.pharmacist, 'security', [{ r: 'profile', l: 'Profile', i: 'user' }]);
   NAV.clinician.find(n => n.r === 'practice').l = 'My practice & staff';
-  TABS.owner = ['dashboard', 'applications', 'providers', 'users'];
+  TABS.owner = ['dashboard', 'beta', 'applications', 'users'];
   TABS.pharmacist = ['dashboard', 'team', 'activity'];
 })();
 
@@ -615,7 +669,7 @@ OV.dashboard = async () => {
   k1.append(kpi('Waiting for verification', c.pending, c.pending ? 'Doctors and pharmacies to review' : 'All applications reviewed', 'badge', '#/applications', c.pending ? 'attn' : ''),
     kpi('Verified doctors', c.doctors, c.frontDesk + ' front-desk staff', 'users', '#/providers'),
     kpi('Pharmacies', c.pharmacies, c.pharmacists + ' pharmacist accounts', 'pill', '#/providers/pharmacy'),
-    kpi('Patients', c.patients, 'Registered on the platform', 'heart', '#/dashboard'));
+    kpi('Beta testers', c.betaActive + ' / ' + c.betaCap, c.betaPending ? c.betaPending + ' sign-up' + (c.betaPending === 1 ? '' : 's') + ' waiting for you' : c.patients + ' patients on the platform', 'shield', '#/beta', c.betaPending ? 'attn' : ''));
   const k2 = h('<div class="kpis" style="margin-top:12px"></div>');
   k2.append(kpi('Appointments today', c.apptsToday, c.visits30 + ' visits signed in 30 days', 'cal', '#/dashboard'),
     kpi('Prescriptions, 30 days', c.rxSent30, c.rxDispensed30 + ' dispensed', 'pill', '#/dashboard'),
@@ -680,6 +734,40 @@ function providerCard(p, { review } = {}) {
   else if (p.status === 'suspended') acts.append(btn('Restore access', 'btn-primary btn-sm', () => decide('reinstate', 'Restore access for ' + who + '?', 'They and their staff can sign in again.', 'Restore access', 'btn-primary'), 'check'));
   return c;
 }
+const BETA_ST = { pending: '<span class="pill warn">Waiting for you</span>', active: '<span class="pill good">Active</span>', declined: '<span class="pill neutral">Declined</span>', revoked: '<span class="pill crit">Revoked</span>' };
+OV.beta = async () => {
+  const B = await api('/owner/beta');
+  const decide = (p, action) => {
+    const need = action === 'revoke', opt = action === 'decline';
+    const text = { approve: 'They get an email and a welcome message the first time they sign in. Their preferred doctor is told about them, and they can book visits.', restore: 'They can sign in again straight away.', decline: 'They are told by email. They can still sign in, but only see that their request was not approved.', revoke: 'They are signed out everywhere immediately and cannot use Telecare. Their account and activity record are kept.' }[action];
+    const body = h(`<div><p class="muted">${esc(text)}</p>${need || opt ? `<div class="field"><label for="bd_r">${need ? 'Reason (sent to them and kept in the audit log)' : 'Note to them (optional)'}</label><textarea id="bd_r" rows="3" placeholder="${need ? 'e.g. Shared screenshots of Telecare on social media' : 'e.g. The beta is full for now'}"></textarea></div>` : ''}${action === 'approve' ? `<label class="check" style="margin-top:12px"><input type="checkbox" id="bd_chk"> I checked who ${esc(p.name)} is and that I want them in the beta.</label>` : ''}<div id="bd_err"></div></div>`);
+    modal({ title: { approve: 'Approve ' + p.name + '?', restore: 'Restore ' + p.name + '?', decline: 'Decline ' + p.name + '?', revoke: 'Revoke access for ' + p.name + '?' }[action], body, actions: [{ label: 'Cancel' }, { label: { approve: 'Approve and let in', restore: 'Restore access', decline: 'Decline', revoke: 'Revoke access' }[action], kind: action === 'approve' || action === 'restore' ? 'btn-primary' : 'btn-danger', onClick: async b => {
+      const err = b.querySelector('#bd_err'); err.innerHTML = '';
+      if (action === 'approve' && !b.querySelector('#bd_chk').checked) { err.append(h('<div class="err">Confirm that you checked who they are.</div>')); return false; }
+      try { await api('/owner/beta/' + p.id + '/decision', { body: { action, reason: b.querySelector('#bd_r') ? val(b, '#bd_r') : '' } }); toast({ approve: 'Approved. They were emailed.', restore: 'Access restored.', decline: 'Declined. They were emailed.', revoke: 'Access revoked. They were signed out.' }[action]); refreshSummary(); render(); }
+      catch (x) { err.append(h(`<div class="err">${esc(x.message)}</div>`)); return false; } } }] });
+  };
+  const row = p => {
+    const r = h(`<div class="card appcard"><div class="card-pad"><div class="row" style="gap:14px;flex-wrap:wrap;align-items:flex-start"><span class="av"></span><div style="flex:1;min-width:220px">
+      <h3>${esc(p.signupName)} ${p.hold ? (p.hold.kind === 'revoked' ? '<span class="pill crit">Revoked</span>' : '<span class="pill warn">Suspended' + (p.hold.until ? ' to ' + esc(fmtDate(p.hold.until)) : '') + '</span>') : BETA_ST[p.status] || esc(p.status)}</h3>
+      <div class="facts small" style="margin-top:6px"><span>${esc(p.email)}</span>${p.phone ? `<span>${esc(p.phone)}</span>` : ''}${p.dob ? `<span>Born ${esc(p.dob)}</span>` : ''}${p.doctor ? `<span>Doctor <b>${esc(p.doctor)}</b></span>` : ''}<span>Signed up ${fmtDT(p.createdAt)}</span>
+      <span>${p.termsAcceptedAt ? 'Notice ' + esc(p.termsVersion) + ' accepted ' + fmtDate(p.termsAcceptedAt) : 'Notice not accepted (joined before it existed)'}</span>${p.devices ? `<span>${p.devices} device${p.devices === 1 ? '' : 's'}</span>` : ''}${p.lastSeen ? `<span>Last active ${rel(p.lastSeen)}</span>` : ''}</div>
+      ${p.hold ? `<div class="callout warn small" style="margin-top:10px">${ic('alert', 15)}<div>${esc(p.hold.reason)}</div></div>` : ''}${p.note ? `<div class="callout ${p.status === 'revoked' ? 'crit' : 'warn'} small" style="margin-top:10px">${ic('alert', 15)}<div>${esc(p.note)}</div></div>` : ''}</div><div class="wrapflex acts"></div></div></div></div>`);
+    r.querySelector('.av').replaceWith(avatarEl(p, 'lg'));
+    const a = r.querySelector('.acts');
+    if (p.hold) a.append(btn('Restore access', 'btn-primary btn-sm', () => accessDialog(p, 'restore'), 'check'));
+    else if (p.status === 'pending') a.append(btn('Approve', 'btn-primary btn-sm', () => decide(p, 'approve'), 'check'), btn('Decline', 'btn-ghost btn-sm', () => decide(p, 'decline'), 'x'));
+    else if (p.status === 'active') a.append(btn('Suspend', 'btn-ghost btn-sm', () => accessDialog(p, 'suspend'), 'clock'), btn('Revoke access', 'btn-danger-ghost btn-sm', () => decide(p, 'revoke')));
+    else a.append(btn(p.status === 'declined' ? 'Approve' : 'Restore access', 'btn-primary btn-sm', () => decide(p, p.status === 'declined' ? 'approve' : 'restore'), 'check'));
+    return r;
+  };
+  const groups = [['pending', 'Waiting for you'], ['active', 'Active testers'], ['declined', 'Declined'], ['revoked', 'Revoked']];
+  const full = B.active >= B.cap;
+  const w = wrap(pageHead('Closed beta', 'Beta sign-ups', 'Everyone who signs up waits here until you verify them. They agreed to the confidentiality and copyright notice (version ' + esc(B.termsVersion) + ') when they signed up. Doctors and pharmacies are verified under Applications.'));
+  w.append(h(`<div class="callout ${full ? 'warn' : 'good'}" style="margin-bottom:16px">${ic('shield', 18)}<div><b>${B.active} of ${B.cap} beta places used.</b> ${full ? 'The beta is full. Revoke someone, or raise BETA_CAP in Render, before approving more.' : 'Approve only people you know or can verify.'}${B.approval ? '' : ' <b>Approval is switched off</b> (BETA_APPROVAL=off), so new patients get in straight away.'}</div></div>`));
+  groups.forEach(([k, l]) => { const list = B.people.filter(p => p.status === k); if (!list.length && k !== 'pending') return; w.append(h(`<h2 class="sect">${l} (${list.length})</h2>`)); list.forEach(p => w.append(row(p))); if (!list.length) w.append(card(null, emptyState('Nobody waiting', 'You get an email and a notification for every new sign-up.'))); });
+  return w;
+};
 OV.applications = async () => {
   const { providers } = await api('/owner/providers');
   const pending = providers.filter(p => p.status === 'pending'), back = providers.filter(p => p.status === 'rejected');
@@ -714,7 +802,7 @@ OV.users = async () => {
   const search = h(`<input type="search" placeholder="Search by name or email" aria-label="Search users" style="max-width:320px">`);
   const t = h(`<div class="card"><div class="table-wrap"><table class="t"><thead><tr><th>Name</th><th>Role</th><th>Status</th><th>Joined</th><th></th></tr></thead><tbody></tbody></table></div></div>`);
   const tb = t.querySelector('tbody');
-  const st = u => u.status === 'active' ? (u.locked ? '<span class="pill warn">Locked</span>' : '<span class="pill good">Active</span>') : u.status === 'pending' ? '<span class="pill warn">Waiting</span>' : `<span class="pill neutral">${esc(u.status)}</span>`;
+  const st = u => u.hold ? (u.hold.kind === 'revoked' ? '<span class="pill crit">Revoked</span>' : `<span class="pill warn">Suspended${u.hold.until ? ' to ' + esc(fmtDate(u.hold.until)) : ''}</span>`) + `<div class="small faint">${esc(u.hold.reason)}</div>` : u.status === 'active' ? (u.locked ? '<span class="pill warn">Locked</span>' : '<span class="pill good">Active</span>') : u.status === 'pending' ? '<span class="pill warn">Waiting</span>' : `<span class="pill neutral">${esc(u.status)}</span>`;
   const draw = q => {
     tb.innerHTML = '';
     users.filter(u => !q || (u.name + ' ' + u.email).toLowerCase().includes(q.toLowerCase())).forEach(u => {
@@ -727,13 +815,29 @@ OV.users = async () => {
         box.querySelector('.linkrow').append(btn('Copy link', 'btn-ghost btn-sm', async () => { try { await navigator.clipboard.writeText(x.link); toast('Link copied'); } catch { box.querySelector('input').select(); toast('Press Ctrl+C (or Cmd+C) to copy'); } }, 'doc'));
         modal({ title: 'Password reset link', body: box, actions: [{ label: 'Done', kind: 'btn-primary' }] });
       }, 'shield'));
+      if (!u.self) {
+        if (u.hold) r.lastElementChild.append(btn('Restore access', 'btn-primary btn-sm', () => accessDialog(u, 'restore'), 'check'));
+        else r.lastElementChild.append(btn('Suspend', 'btn-ghost btn-sm', () => accessDialog(u, 'suspend'), 'clock'), btn('Revoke', 'btn-danger-ghost btn-sm', () => accessDialog(u, 'revoke')));
+      }
       tb.append(r);
     });
     if (!tb.children.length) tb.append(h('<tr><td colspan="5" class="muted">No accounts match that search.</td></tr>'));
   };
   search.oninput = () => draw(search.value.trim()); draw('');
-  return wrap(pageHead('Accounts', 'All users', total + ' accounts. Reset a password when someone is locked out or their reset email did not arrive. You see names and roles only, never health records.', [search]), t);
+  return wrap(pageHead('Accounts', 'All users', total + ' accounts. Suspend, revoke or restore anyone\'s access, and reset a password when someone is locked out or their reset email did not arrive. You see names and roles only, never health records.', [search]), t);
 };
+/* suspend (a pause), revoke (access ended) or restore any one account */
+function accessDialog(u, action) {
+  const text = { suspend: 'They are signed out everywhere and see a "suspended" screen until you restore them or the time runs out. Nothing is deleted.', revoke: 'They are signed out everywhere and can no longer use Telecare. Their account and activity record are kept as evidence. You can restore them later if needed.', restore: 'They can sign in and use Telecare again straight away.' }[action];
+  const body = h(`<div><p class="muted">${esc(text)}</p>${action === 'suspend' ? `<div class="field"><label for="ac_d">How long</label><select id="ac_d"><option value="0">Until I restore them</option><option value="1">1 day</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option></select></div>` : ''}
+    ${action !== 'restore' ? `<div class="field"><label for="ac_r">Reason (sent to them and kept in the audit log)</label><textarea id="ac_r" rows="3" placeholder="${action === 'suspend' ? 'e.g. Under review after a report' : 'e.g. Shared screenshots of Telecare publicly'}"></textarea></div>` : ''}
+    <p class="small faint" style="margin-top:10px">${ic('mail', 12)} ${esc(u.name)} is told in the app and by email. This is recorded in the audit log.</p><div id="ac_err"></div></div>`);
+  modal({ title: { suspend: 'Suspend ', revoke: 'Revoke access for ', restore: 'Restore access for ' }[action] + u.name + '?', body, actions: [{ label: 'Cancel' }, { label: { suspend: 'Suspend', revoke: 'Revoke access', restore: 'Restore access' }[action], kind: action === 'restore' ? 'btn-primary' : 'btn-danger', onClick: async b => {
+    const err = b.querySelector('#ac_err'); err.innerHTML = '';
+    try { await api('/owner/users/' + u.id + '/access', { body: { action, reason: b.querySelector('#ac_r') ? val(b, '#ac_r') : '', days: b.querySelector('#ac_d') ? Number(val(b, '#ac_d')) : 0 } });
+      toast({ suspend: 'Suspended. They were signed out.', revoke: 'Access revoked. They were signed out.', restore: 'Access restored.' }[action]); render(); }
+    catch (x) { err.append(h(`<div class="err">${esc(x.message)}</div>`)); return false; } } }] });
+}
 OV.activity = () => CV.activity();
 OV.security = securityPage;
 

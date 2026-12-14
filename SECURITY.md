@@ -44,6 +44,10 @@ and risk management), not of code alone. In Grenada, the Data Protection Act, 20
 | **(d) Person or entity authentication** | Passwords: at least 12 characters with a letter and a number, common and personal passwords blocked, hashed with **bcrypt (cost 12)**. **Account lockout** after 5 failures (15 min) plus per-network rate limits. Optional or required **two-step verification (TOTP)** with replay protection. Staff and invited patients set their own password through a one-time link. Doctors and pharmacies are approved by the owner after certificate checks. Password changes, resets, lockouts and two-step changes are emailed to the account holder. |
 | **(e) Transmission security** | HTTPS enforced in production (HTTP redirects), **HSTS**, secure, HttpOnly, SameSite=Strict cookies, secure WebSockets (wss), origin checks on every change and on WebSocket connections. Video is peer-to-peer WebRTC (DTLS-SRTP encrypted). |
 
+### Closed beta controls (v5.33)
+* Every self sign-up accepts the beta confidentiality and copyright notice (versioned, with proof of acceptance) and waits for owner approval before any access.
+* Account watermark on every screen, concurrent-device limit, new-device sign-in alerts, per-account request limits with scraping alerts, sign-up bot checks, and search-engine blocking.
+
 ### Additional hardening
 * **Content Security Policy** (no inline or third-party scripts), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`.
 * **CSRF protection**: SameSite=Strict cookie plus same-origin checks on all state-changing requests.

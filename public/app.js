@@ -1,4 +1,6 @@
 "use strict";
+/*! Telecare © 2026 Savvy Tech (Greg Hosten), Grenada. All rights reserved. Confidential and proprietary; closed beta.
+    Copying, redistribution, reverse engineering or reuse of any part of this code is prohibited. */
 /* Telecare Grenada v2 - patient portal (MyChart-style) + clinician workspace (athenahealth-style) + front-desk admin console. */
 
 /* ======================= utilities ======================= */
@@ -248,7 +250,7 @@ async function boot() {
   if (q.get('invite') || q.get('reset')) { renderAuth(); return; }
   let me;
   try { me = await api('/me', { quiet: true }); } catch { renderAuth(); return; }
-  S.user = me.user;
+  S.user = me.user; S.greeting = me.greeting || null;
   if (me.gate) { showGate(me.gate); return; }
   await startApp();
 }
@@ -256,7 +258,7 @@ function signedOut(msg) {
   if (!S.user) return;
   cleanupCall(); stopIdle(); closeModal();
   try { if (S.ws) { const w = S.ws; S.ws = null; w.close(); } } catch {}
-  S.user = null; S.authNotice = msg; S.lastRoute = '';
+  S.user = null; S.authNotice = msg; S.lastRoute = ''; removeWatermark();
   history.replaceState(null, '', location.pathname);
   renderAuth();
 }
@@ -319,7 +321,8 @@ async function startApp() {
   $('#refreshBtn').onclick = refreshApp;
   $('#bellBtn').onclick = openNotifications;
   $('#meAvatar').replaceWith(Object.assign(avatarEl(u), { id: 'meAvatar' }));
-  $('#logoutBtn').onclick = async () => { try { await api('/logout', { method: 'POST', quiet: true }); } catch {} cleanupCall(); stopIdle(); S.user = null; location.hash = ''; location.reload(); };
+  $('#logoutBtn').onclick = async () => { try { await api('/logout', { method: 'POST', quiet: true }); } catch {} cleanupCall(); stopIdle(); removeWatermark(); S.user = null; location.hash = ''; location.reload(); };
+  applyWatermark();
   $('#sideFoot').innerHTML = window.ROLE_FOOT && window.ROLE_FOOT[roleKey(u)] ? window.ROLE_FOOT[roleKey(u)](u) : u.role === 'clinician' ? `<b>${esc(u.name)}</b><br>${esc(u.specialty || 'Clinician')} · ${esc(u.practiceName || '')}`
     : u.role === 'admin' ? `<b>${esc(u.name)}</b><br>${esc(u.title || 'Front desk')} · ${esc(u.practiceName || '')}<br><span class="faint">Scheduling and billing only. Clinical records are restricted.</span>`
     : u.role === 'pharmacist' ? `<b>${esc(u.name)}, ${esc(u.credentials || 'RPh')}</b><br>${esc(u.pharmacy)}${u.isOrgOwner ? ' · Manager' : ''}<br><span class="faint">You see prescriptions and allergies only.</span>`
@@ -330,8 +333,41 @@ async function startApp() {
   await refreshSummary();
   window.onhashchange = () => render();
   if (!location.hash || location.hash === '#' || location.hash === '#/') location.replace('#/' + defaultRoute());
-  render();
+  $('#sideFoot').append(h(`<div class="copy-note">${esc(S.meta.copyright || '© Savvy Tech. All rights reserved.')}</div>`));
+  Promise.resolve(render()).catch(() => {}).finally(showGreeting);   // after the first page is drawn, so the welcome is not closed by it
 }
+/* ---------- welcome messages ---------- */
+function showGreeting() {
+  const g = S.greeting; S.greeting = null;
+  if (!g) return;
+  const name = esc(g.name);
+  if (g.kind === 'welcome_back') {
+    const b = h(`<div class="welcome-back" role="status">${ic('heart', 18)}<span>Welcome back, <b>${name}</b></span></div>`);
+    document.body.append(b); setTimeout(() => b.classList.add('out'), 4500); setTimeout(() => b.remove(), 5200);
+    return;
+  }
+  const what = { patient: ['Book a video visit with a Telecare doctor', 'Message your care team and see your test results', 'Have prescriptions sent straight to the pharmacy network'],
+    clinician: ['Set your fees and working hours', 'Invite your front-desk staff', 'See your patients and run video visits'],
+    pharmacist: ['Receive e-prescriptions from Telecare doctors', 'Invite the pharmacists who work with you'],
+    admin: ['Book and check in patients', 'Handle billing and claims for your practice'] }[g.role] || ['Explore your Telecare workspace'];
+  modal({ title: 'Welcome to Telecare', body: `<div class="welcome-first"><div class="wf-ic">${LOGO}</div><h2>Welcome, ${name}!</h2><p class="muted">Your account is verified and ready. Thank you for helping us test Telecare.</p>
+    <ul>${what.map(x => `<li>${ic('check', 15)} ${esc(x)}</li>`).join('')}</ul>
+    <div class="callout warn small" style="margin-top:14px">${ic('shield', 16)}<div><b>Please keep Telecare confidential.</b> It is a closed beta and protected by copyright. Do not share screenshots, recordings or your sign-in. Each screen is watermarked with your account.</div></div></div>`,
+    actions: [{ label: 'Get started', kind: 'btn-primary' }] });
+}
+/* ---------- account watermark: faint, tiled, on every signed-in screen (and when printed) ---------- */
+function applyWatermark() {
+  removeWatermark();
+  if (!S.user || !S.meta || !S.meta.watermark) return;
+  const label = (S.user.email + ' · ' + String(S.user.id).slice(-8).toUpperCase() + ' · ' + new Date().toLocaleDateString('en-GB')).replace(/[&<>"']/g, '');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="420" height="220"><text x="210" y="110" text-anchor="middle" transform="rotate(-24 210 110)" font-family="Inter,Arial,sans-serif" font-size="13" fill="#808080" fill-opacity="0.16">${label}</text><text x="210" y="128" text-anchor="middle" transform="rotate(-24 210 110)" font-family="Inter,Arial,sans-serif" font-size="10" fill="#808080" fill-opacity="0.14">Telecare confidential beta © Savvy Tech</text></svg>`;
+  const wm = document.createElement('div'); wm.id = 'tcWatermark'; wm.setAttribute('aria-hidden', 'true');
+  wm.style.backgroundImage = 'url("data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) + '")';
+  document.body.append(wm);
+  /* put it back if someone removes it in the browser's developer tools */
+  if (!S.wmWatch) { S.wmWatch = new MutationObserver(() => { if (S.user && S.meta && S.meta.watermark && !document.getElementById('tcWatermark')) applyWatermark(); }); S.wmWatch.observe(document.body, { childList: true }); }
+}
+function removeWatermark() { const w = document.getElementById('tcWatermark'); if (w) { if (S.wmWatch) { S.wmWatch.disconnect(); S.wmWatch = null; } w.remove(); } }
 function drawNav() {
   const nav = $('#nav'); if (!nav || !S.user) return;
   const cur = route().name, active = NAV_ALIAS[cur] === undefined ? cur : (NAV_ALIAS[cur] || (S.user.role === 'clinician' ? 'inbox' : cur === 'messages' ? 'messages' : 'visits'));

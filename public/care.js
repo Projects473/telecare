@@ -1,3 +1,5 @@
+/*! Telecare © 2026 Savvy Tech (Greg Hosten), Grenada. All rights reserved. Confidential and proprietary; closed beta.
+    Copying, redistribution, reverse engineering or reuse of any part of this code is prohibited. */
 /* Telecare Grenada: tests, scans and procedures (X-ray, ultrasound, CT, MRI, ECG, dialysis and more), the full
    patient record for nurses and the government pharmacy, problem reports to the platform owner, and automatic
    error reporting. Loaded after app.js, portal.js and hospital.js. */

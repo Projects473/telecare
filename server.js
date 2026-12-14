@@ -31,6 +31,7 @@ const mailer = require('./mailer');
 const SAMPLE = require('./sample')(db);
 const VIDEO = require('./video');
 const SCHED = require('./schedule');
+const BETA = require('./beta');
 SEC.setVideoOrigin(VIDEO.origin, VIDEO.connect);
 
 const PORT = process.env.PORT || 4000;
@@ -45,6 +46,14 @@ const LOCK_AFTER = 5, LOCK_MS = 15 * 6e4;
 const BCRYPT_COST = 12;
 const DAY = 864e5;
 const COOKIE = 'tc_sid';
+const DEVICE_COOKIE = 'tc_dev';
+/* Closed beta: every self sign-up waits for the owner's approval; BETA_APPROVAL=off lets patients in straight away. */
+const BETA_APPROVAL = process.env.BETA_APPROVAL !== 'off';
+const BETA_CAP = Number(process.env.BETA_CAP) || 100;                    // most approved beta testers (patients) at one time
+const BETA_TERMS_ALL = process.env.BETA_TERMS_ALL === 'on';               // also ask accounts created before the notice to accept it
+const WATERMARK = process.env.WATERMARK !== 'off';                        // faint account watermark on every signed-in screen
+const MAX_SESSIONS = Number(process.env.MAX_SESSIONS) || 3;               // devices signed in at once per account
+const USER_RATE = Number(process.env.USER_RATE_PER_MIN) || 240;           // requests per minute per account before it is treated as scraping
 const MAX_UPLOAD = 8 * 1024 * 1024, MAX_AVATAR = 2 * 1024 * 1024;
 /* Beta: certificates and registration numbers are optional. Set REQUIRE_CERTIFICATES=true before launch. */
 const REQUIRE_CERTS = process.env.REQUIRE_CERTIFICATES === 'true';
@@ -85,6 +94,8 @@ app.use((req, res, next) => {
   next();
 });
 app.use(SEC.headers);
+app.use((req, res, next) => { res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive, nosnippet, noimageindex'); next(); });   // closed beta: keep it out of search engines
+app.get('/robots.txt', (req, res) => res.type('text/plain').send('User-agent: *\nDisallow: /\n'));
 app.use(/^\/api\/patients\/[^/]+\/fhir\/preview$/, express.json({ limit: '6mb' }));   // FHIR files can be large
 app.use(express.json({ limit: '200kb' }));
 app.use(cookieParser());
@@ -97,7 +108,7 @@ app.use('/api', (req, res, next) => {   // CSRF: state-changing calls must come 
 });
 const apiLimit = SEC.limiter(600, 60e3);
 /* Hospital administrators, nurses and IT staff reach only the endpoints made for them (default deny). */
-const HOSP_OPEN = [/^\/(health|directory|register|login|login\/mfa|logout|session\/ping|password|password\/forgot|meta|summary|me|me\/email|me\/avatar|client-error)$/, /^\/token\//, /^\/mfa\//, /^\/notifications(\/read)?$/, /^\/users\/[^/]+\/avatar$/, /^\/hospital\//];
+const HOSP_OPEN = [/^\/(health|directory|register|login|login\/mfa|logout|session\/ping|password|password\/forgot|meta|summary|me|me\/email|me\/avatar|client-error|terms|terms\/accept|beta\/status)$/, /^\/token\//, /^\/mfa\//, /^\/notifications(\/read)?$/, /^\/users\/[^/]+\/avatar$/, /^\/hospital\//];
 /* nurses also read the full patient file and its documents; hospital admissions staff only book (no billing, documents or activity) */
 const NURSE_OPEN = [/^\/patients\/[^/]+\/file(\.pdf)?$/, /^\/documents\/[^/]+\/file$/, /^\/procedures/];
 const DESK_OPEN = [/^\/appointments/, /^\/availability$/, /^\/patients$/, /^\/patients\/[^/]+$/, /^\/procedures/];
@@ -115,7 +126,7 @@ app.use('/api', (req, res, next) => { const w = apiLimit(req.ip); if (w) { res.s
 /* ---------------- helpers ---------------- */
 const str = (v, max = 2000) => String(v == null ? '' : v).trim().slice(0, max);
 const money = n => 'EC$' + Number(n || 0).toFixed(2);
-const SECRET_FIELDS = ['passHash', 'mfa', 'mfaPending', 'failedLogins', 'lockedUntil', 'lastTotpStep'];
+const SECRET_FIELDS = ['passHash', 'mfa', 'mfaPending', 'failedLogins', 'lockedUntil', 'lastTotpStep', 'knownDevices', 'termsIpHash', 'termsUa'];
 const validEmail = e => /^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/.test(e);
 const nameOf = id => { const u = db.get('users', id); if (u) return u.name; const s = id && String(id).startsWith('sys_') && db.get('systems', id); return s ? s.name + ' (connected system)' : 'Unknown'; };
 const isSelfPay = p => /self|out of pocket/i.test((p && p.insurer) || 'Self-pay');
@@ -129,7 +140,9 @@ const orgOf = u => u ? (u.role === 'pharmacist' ? pharmacyOf(u) : PRACTICE_ROLES
 const isOrgOwner = u => { const o = orgOf(u); return !!(o && o.ownerId === u.id); };
 const practiceName = pid => { const p = db.get('practices', pid); return p ? p.name : ''; };
 /* a provider (doctor, front desk, pharmacist) can work only while they AND their organisation are active */
-const activeUser = u => !!u && u.status === 'active' && !u.disabled && (u.role === 'patient' || u.role === 'owner' || (orgOf(u) && orgOf(u).status === 'approved'));
+/* owner holds on any single account: 'suspended' (a pause, optionally until a date) or 'revoked' (access ended) */
+const holdOf = u => { const x = u && u.accessHold; if (!x) return null; if (x.kind === 'suspended' && x.until && x.until <= Date.now()) return null; return x; };
+const activeUser = u => !!u && u.status === 'active' && !u.disabled && !holdOf(u) && (u.role === 'patient' || u.role === 'owner' || (orgOf(u) && orgOf(u).status === 'approved'));
 const clinicianIdsOf = practiceId => db.filter('users', u => u.role === 'clinician' && u.practiceId === practiceId && activeUser(u)).map(u => u.id);
 const approvedPharmacies = () => db.filter('pharmacies', p => p.status === 'approved' && !p.government);
 /* hospital doctors' prescriptions go to their hospital's government pharmacy only; everyone else's go to the private network */
@@ -241,7 +254,25 @@ function createSession(req, res, user) {
   const token = SEC.newToken(), now = Date.now();
   db.insert('sessions', { id: SEC.hashToken(token), uid: user.id, createdAt: now, lastSeen: now, ua: str(req.headers['user-agent'], 160) });
   db.all('sessions').filter(s => now - s.lastSeen > IDLE_MS || now - s.createdAt > ABSOLUTE_MS).forEach(s => db.remove('sessions', s.id));
+  /* one person, a few devices: the oldest sign-ins end when an account is open on too many devices at once (stops shared logins) */
+  const mine = db.all('sessions').filter(s => s.uid === user.id).sort((a, b) => a.createdAt - b.createdAt);
+  if (mine.length > MAX_SESSIONS) { mine.slice(0, mine.length - MAX_SESSIONS).forEach(s => db.remove('sessions', s.id)); audit(user, 'Signed out on an older device', 'more than ' + MAX_SESSIONS + ' devices signed in', { flag: 'security' }); }
   sessionCookie(res, token, req);
+  checkDevice(req, res, user);
+}
+/* each browser gets a random device ID; a sign-in from a browser the account has not used before is emailed to its owner */
+function checkDevice(req, res, user) {
+  let dev = String((req.cookies || {})[DEVICE_COOKIE] || '');
+  if (!/^[A-Za-z0-9_-]{30,60}$/.test(dev)) { dev = SEC.newToken(); res.cookie(DEVICE_COOKIE, dev, { httpOnly: true, sameSite: 'strict', secure: !!req.secure, path: '/', maxAge: 400 * DAY }); }
+  const hd = SEC.hashToken('dev|' + dev).slice(0, 32), known = user.knownDevices || [];
+  if (known.includes(hd)) return;
+  const ua = str(req.headers['user-agent'], 160), what = (ua.match(/(Edg|Chrome|CriOS|Firefox|FxiOS|Safari)\/[\d.]+/) || ['a web browser'])[0].split('/')[0].replace('CriOS', 'Chrome').replace('FxiOS', 'Firefox').replace('Edg', 'Edge')
+    + (/(iPhone|iPad)/.test(ua) ? ' on iPhone or iPad' : /Android/.test(ua) ? ' on Android' : /Mac OS X/.test(ua) ? ' on a Mac' : /Windows/.test(ua) ? ' on Windows' : '');
+  if (known.length) {
+    audit(user, 'Signed in on a new device', what, { flag: 'security' });
+    sendEmail(user, { subject: 'New sign-in to your Telecare account', lines: ['Your Telecare account was just signed in to from a device it has not used before (' + what + ', ' + fmtWhen(Date.now()) + ').', 'If this was you, there is nothing to do. If it was not, reset your password now. Accounts are personal and must not be shared.'] }, { force: true }).catch(() => {});
+  }
+  user.knownDevices = [...known, hd].slice(-10); db.save();
 }
 const revokeSessions = uid => db.all('sessions').filter(s => s.uid === uid).forEach(s => db.remove('sessions', s.id));
 function readSession(cookieVal) {
@@ -254,9 +285,13 @@ function readSession(cookieVal) {
   return { s, u };
 }
 /* gates: what an account must do (or wait for) before using the platform */
+const needsTerms = u => u.role !== 'owner' && !u.sample && !u.demoAccount && (u.termsRequired || BETA_TERMS_ALL) && u.termsVersion !== BETA.TERMS.version;
 function gateFor(u) {
+  if (holdOf(u)) return 'hold';
   if (u.role !== 'owner') {
     if (u.status === 'suspended') return 'suspended';
+    if (needsTerms(u)) return 'terms';
+    if (u.role === 'patient' && ['pending', 'declined', 'revoked'].includes(u.status)) return 'beta';
     if (u.status === 'pending' || u.status === 'rejected') return 'verification';
     const org = orgOf(u);
     if (org && org.status !== 'approved') return org.ownerId === u.id && (org.status === 'pending' || org.status === 'rejected') ? 'verification' : 'suspended';
@@ -266,10 +301,20 @@ function gateFor(u) {
   if (needMfa && !(u.mfa && u.mfa.enabled)) return 'mfa';
   return null;
 }
+/* the one-time welcome after an account is first let in, and a welcome back at every later sign-in */
+function greetingFor(u, fresh) {
+  if (!u || gateFor(u)) return null;
+  const name = u.signupName || u.name;
+  if (u.welcomePending) { u.welcomePending = false; u.welcomedAt = Date.now(); db.save(); return { kind: 'welcome', name, role: u.role }; }
+  return fresh ? { kind: 'welcome_back', name, role: u.role } : null;
+}
 const GATE_ALLOW = {
   base: [/^\/api\/me$/, /^\/api\/logout$/, /^\/api\/session\/ping$/, /^\/api\/notifications/],
   password: [/^\/api\/password$/],
   mfa: [/^\/api\/mfa\//, /^\/api\/password$/],
+  terms: [/^\/api\/terms(\/accept)?$/],
+  hold: [],
+  beta: [/^\/api\/beta\/status$/, /^\/api\/terms$/],
   verification: [/^\/api\/verification/, /^\/api\/documents/, /^\/api\/password$/, /^\/api\/mfa\//, /^\/api\/me\/avatar$/],
   suspended: []
 };
@@ -277,12 +322,20 @@ function auth(req, res, next) {
   const r = readSession(req.cookies[COOKIE]);
   if (!r || r.expired) { res.clearCookie(COOKIE, { path: '/' }); return res.status(401).json({ error: r && r.expired ? 'You were signed out after ' + Math.round(IDLE_MS / 6e4) + ' minutes of inactivity.' : 'Please sign in', code: r && r.expired ? 'session_expired' : 'signed_out' }); }
   req.user = r.u; req.session = r.s;
+  const slow = userLimit(r.u.id);
+  if (slow) {
+    if (!r.u.scrapeFlaggedAt || Date.now() - r.u.scrapeFlaggedAt > 36e5) {
+      r.u.scrapeFlaggedAt = Date.now(); audit(r.u, 'Unusual request volume (possible scraping)', req.method + ' ' + req.path, { flag: 'security' });
+      owners().forEach(o => tell(o, { title: 'Unusual activity: ' + r.u.name + ' (' + r.u.email + ')', body: 'This account made far more requests than a person normally does, which can mean copying or scraping. It was slowed down. Check the Activity log and revoke access in Beta sign-ups if needed.', link: 'activity' }));
+    }
+    res.setHeader('Retry-After', slow); return res.status(429).json({ error: 'Too many requests from your account. Please slow down.' });
+  }
   if (req.headers['x-background'] !== '1') r.s.lastSeen = Date.now();
   const gate = gateFor(r.u);
   if (gate) {
     const p = req.originalUrl.split('?')[0];
     if (![...GATE_ALLOW.base, ...GATE_ALLOW[gate]].some(rx => rx.test(p)))
-      return res.status(403).json({ error: { password: 'Please set a new password first.', mfa: 'Please turn on two-step verification first.', verification: 'Your account is waiting for verification.', suspended: 'Access to your account has been suspended.' }[gate], code: 'gate_' + gate });
+      return res.status(403).json({ error: { password: 'Please set a new password first.', mfa: 'Please turn on two-step verification first.', verification: 'Your account is waiting for verification.', terms: 'Please accept the beta notice first.', hold: 'Access to your account has been paused.', beta: 'Your beta access is waiting for approval.', suspended: 'Access to your account has been suspended.' }[gate], code: 'gate_' + gate });
   }
   next();
 }
@@ -378,10 +431,23 @@ const DESK_DOC_CATS = ['Insurance card (front)', 'Insurance card (back)', 'Gover
 app.get('/api/health', (req, res) => res.status(db.isFenced() ? 503 : 200).json({ ok: !db.isFenced(), build: BUILD, storage: db.mode, encryptedAtRest: db.encrypted, email: mailer.configured ? 'configured' : 'not configured' }));
 app.get('/api/directory', (req, res) => {
   res.json({ clinicians: db.filter('users', u => u.role === 'clinician' && activeUser(u)).map(u => ({ id: u.id, name: u.name, specialty: u.specialty, practiceName: practiceName(u.practiceId), consultFee: consultFee(u) })),
-    insurers: REF.INSURERS, policy: 'At least 12 characters, with a letter and a number', emailConfigured: mailer.configured, requireCertificates: REQUIRE_CERTS });
+    insurers: REF.INSURERS, policy: 'At least 12 characters, with a letter and a number', emailConfigured: mailer.configured, requireCertificates: REQUIRE_CERTS, terms: BETA.TERMS, betaApproval: BETA_APPROVAL });
+});
+app.get('/api/terms', (req, res) => res.json({ terms: BETA.TERMS }));
+app.post('/api/terms/accept', auth, (req, res) => {
+  const b = req.body || {}, u = req.user;
+  if (b.accept !== true || b.version !== BETA.TERMS.version) return res.status(400).json({ error: 'Tick the box to agree to the notice.' });
+  Object.assign(u, BETA.acceptance(req)); u.termsRequired = true; db.save();
+  audit(u, 'Accepted beta confidentiality and copyright notice', 'version ' + BETA.TERMS.version, { flag: 'security' });
+  res.json({ user: publicUser(u), gate: gateFor(u), greeting: greetingFor(u, false) });
+});
+app.get('/api/beta/status', auth, (req, res) => {
+  const u = req.user, doc = db.get('users', u.requestedClinicianId || u.primaryClinicianId);
+  res.json({ status: u.status, note: u.betaNote || '', appliedAt: u.createdAt, termsAcceptedAt: u.termsAcceptedAt || null, termsVersion: u.termsVersion || null, doctor: doc ? doc.name : null });
 });
 
 const loginLimit = SEC.limiter(30, 15 * 6e4);
+const userLimit = SEC.limiter(USER_RATE, 60e3);
 const DUMMY_HASH = bcrypt.hashSync('timing-equaliser-' + Date.now(), BCRYPT_COST);
 
 app.post('/api/register', async (req, res) => {
@@ -390,16 +456,23 @@ app.post('/api/register', async (req, res) => {
   const email = str(b.email, 200).toLowerCase(), name = str(b.name, 120), password = String(b.password || '');
   if (!email || !password || !name) return res.status(400).json({ error: 'Name, email and password are required' });
   if (!validEmail(email)) return res.status(400).json({ error: 'Enter a valid email address' });
+  const bot = BETA.botCheck(b);
+  if (bot) { console.log('  sign-up blocked (' + bot + ')'); return res.status(400).json({ error: 'We could not create your account. Please try again.' }); }
+  if (BETA.isDisposable(email)) return res.status(400).json({ error: 'Please use your own long-term email address, not a temporary one.' });
+  if (b.acceptTerms !== true || b.termsVersion !== BETA.TERMS.version) return res.status(400).json({ error: 'Please read the beta notice and tick the box to agree to it.' });
   const role = ['clinician', 'pharmacist'].includes(b.role) ? b.role : 'patient';   // front desk and pharmacist staff are invited, never self-registered
   const problem = SEC.passwordProblem(password, { email, name }); if (problem) return res.status(400).json({ error: problem });
   if (db.userByEmail(email)) return res.status(409).json({ error: 'An account with that email already exists' });
   const now = Date.now();
-  const user = { id: db.id('u'), role, email, name, passHash: await bcrypt.hash(password, BCRYPT_COST), createdAt: now, passwordChangedAt: now, status: 'active', emailNotifications: true };
+  const user = { id: db.id('u'), role, email, name, signupName: name, passHash: await bcrypt.hash(password, BCRYPT_COST), createdAt: now, passwordChangedAt: now, status: 'active', emailNotifications: true,
+    selfRegistered: true, welcomePending: true, termsRequired: true, ...BETA.acceptance(req) };
   if (role === 'patient') {
     const doc = db.get('users', b.clinicianId);
     if (!doc || doc.role !== 'clinician' || !activeUser(doc)) return res.status(400).json({ error: 'Choose your doctor' });
     Object.assign(user, { mrn: 'TG-' + (10600 + db.filter('users', u => u.role === 'patient').length + 1), dob: str(b.dob, 10), sex: str(b.sex, 20), phone: str(b.phone, 40),
       insurer: REF.INSURERS.includes(b.insurer) ? b.insurer : 'Self-pay', address: '', primaryClinicianId: doc.id, conditions: [], allergies: [], meds: [], immunizations: [], vitals: [] });
+    /* closed beta: no doctor can see them, and nothing is set up, until the owner approves them */
+    if (BETA_APPROVAL) { user.status = 'pending'; user.requestedClinicianId = doc.id; delete user.primaryClinicianId; }
   } else if (role === 'clinician') {
     const licence = str(b.licenceNumber, 40), practice = str(b.practiceName, 120);
     if (!licence && REQUIRE_CERTS) return res.status(400).json({ error: 'Enter your Medical and Dental Council registration number' });
@@ -415,7 +488,11 @@ app.post('/api/register', async (req, res) => {
   }
   db.insert('users', user);
   audit(user, 'Created account', role, role === 'patient' ? { patientId: user.id } : {});
-  if (role === 'patient') {
+  audit(user, 'Accepted beta confidentiality and copyright notice', 'version ' + BETA.TERMS.version, { flag: 'security' });
+  if (role === 'patient' && user.status === 'pending') {
+    sendEmail(user, { subject: 'We received your Telecare beta request', lines: ['Thank you for signing up for the Telecare beta.', 'The Telecare team verifies every new account before access is given. We will email you as soon as yours is approved.', 'Reminder: Telecare is confidential. Please do not share it or your sign-in with anyone.'] }).catch(() => {});
+    owners().forEach(o => tell(o, { title: 'New beta sign-up to verify: ' + name, link: 'beta', mail: { subject: 'New Telecare beta sign-up to verify', lines: ['Someone new signed up for the Telecare beta and is waiting for you to verify them.', 'Sign in and open Beta sign-ups to approve or decline.'] } }));
+  } else if (role === 'patient') {
     try { SAMPLE.forPatient(user); } catch (e) { console.error('sample data:', e.message); }
     tell(user.primaryClinicianId, { title: 'New patient registered with you: ' + name, link: 'patients', mail: { subject: 'A new patient registered with your practice', lines: ['A new patient chose you as their doctor on Telecare Grenada.', 'Sign in to see their details.'] } });
     sendEmail(user, { subject: 'Welcome to Telecare Grenada', lines: ['Your patient account is ready.', 'You can book video visits, message your doctor, see results and manage prescriptions.'] }).catch(() => {});
@@ -425,7 +502,7 @@ app.post('/api/register', async (req, res) => {
     owners().forEach(o => tell(o, { title: 'New ' + kind + ' application: ' + (role === 'clinician' ? name : str(b.pharmacyName, 120)), link: 'applications', mail: { subject: 'New ' + kind + ' application to review', lines: ['A new ' + kind + ' has applied to join Telecare Grenada.', 'Sign in to review their documents.'] } }));
   }
   createSession(req, res, user);
-  res.json({ user: publicUser(user), gate: gateFor(user) });
+  res.json({ user: publicUser(user), gate: gateFor(user), greeting: greetingFor(user, false) });
 });
 
 app.post('/api/login', async (req, res) => {
@@ -452,7 +529,7 @@ app.post('/api/login', async (req, res) => {
   if (user.mfa && user.mfa.enabled) { db.save(); return res.json({ mfaRequired: true, ticket: jwt.sign({ uid: user.id, kind: 'mfa' }, JWT_SECRET, { expiresIn: '5m' }) }); }
   audit(user, 'Signed in', '');
   createSession(req, res, user);
-  res.json({ user: publicUser(user), gate: gateFor(user) });
+  res.json({ user: publicUser(user), gate: gateFor(user), greeting: greetingFor(user, true) });
 });
 app.post('/api/login/mfa', (req, res) => {
   const w = loginLimit('mfa:' + req.ip); if (w) return res.status(429).json({ error: 'Too many attempts. Try again later.' });
@@ -469,7 +546,7 @@ app.post('/api/login/mfa', (req, res) => {
   user.lastTotpStep = step; user.failedLogins = 0;
   audit(user, 'Signed in', 'with two-step verification');
   createSession(req, res, user);
-  res.json({ user: publicUser(user), gate: gateFor(user) });
+  res.json({ user: publicUser(user), gate: gateFor(user), greeting: greetingFor(user, true) });
 });
 app.post('/api/logout', (req, res) => {
   const r = readSession(req.cookies[COOKIE]);
@@ -478,7 +555,7 @@ app.post('/api/logout', (req, res) => {
 });
 app.get('/api/me', auth, (req, res) => {
   const u = req.user, org = orgOf(u);
-  res.json({ user: publicUser(u), gate: gateFor(u), session: { idleMs: IDLE_MS, startedAt: req.session.createdAt, expiresAt: req.session.createdAt + ABSOLUTE_MS },
+  res.json({ user: publicUser(u), gate: gateFor(u), greeting: greetingFor(u, false), session: { idleMs: IDLE_MS, startedAt: req.session.createdAt, expiresAt: req.session.createdAt + ABSOLUTE_MS },
     org: org ? { id: org.id, name: org.name, status: org.status, reviewNote: org.reviewNote || '', type: u.role === 'pharmacist' ? 'pharmacy' : 'practice' } : null });
 });
 app.post('/api/session/ping', auth, (req, res) => res.json({ ok: true, idleMs: IDLE_MS }));
@@ -522,12 +599,13 @@ app.post('/api/token/accept', async (req, res) => {
   const problem = SEC.passwordProblem(pw, r.u); if (problem) return res.status(400).json({ error: problem });
   r.u.passHash = await bcrypt.hash(pw, BCRYPT_COST); r.u.mustChangePassword = false; r.u.passwordChangedAt = Date.now(); r.u.failedLogins = 0; r.u.lockedUntil = null;
   r.rec.usedAt = Date.now();
+  if (r.rec.kind === 'invite' && !r.u.welcomedAt) { r.u.welcomePending = true; r.u.termsRequired = true; r.u.signupName = r.u.signupName || r.u.name; }
   revokeSessions(r.u.id);
   audit(r.u, r.rec.kind === 'reset' ? 'Reset password by email link' : 'Accepted invitation', '', { flag: 'security' });
   if (r.rec.kind === 'reset') sendEmail(r.u, { subject: 'Your password was changed', lines: ['The password for your Telecare Grenada account was just changed.', 'If this was not you, contact support immediately.'] }, { force: true }).catch(() => {});
   db.save();
   createSession(req, res, r.u);
-  res.json({ user: publicUser(r.u), gate: gateFor(r.u) });
+  res.json({ user: publicUser(r.u), gate: gateFor(r.u), greeting: greetingFor(r.u, r.rec.kind !== 'invite') });
 });
 app.post('/api/password/forgot', (req, res) => {
   const w = loginLimit('fp:' + req.ip); if (w) return res.status(429).json({ error: 'Too many requests. Try again later.' });
@@ -759,7 +837,7 @@ app.get('/api/owner/overview', auth, OWNER, (req, res) => {
   res.json({
     counts: { doctors: users.filter(u => u.role === 'clinician' && u.status === 'active').length, pharmacies: approvedPharmacies().length,
       patients: users.filter(u => u.role === 'patient' && !u.sample).length, frontDesk: users.filter(u => u.role === 'admin').length, pharmacists: users.filter(u => u.role === 'pharmacist').length,
-      pending: providerOwners().filter(u => u.status === 'pending').length, suspended: providerOwners().filter(u => u.status === 'suspended').length,
+      pending: providerOwners().filter(u => u.status === 'pending').length, betaPending: betaPeople().filter(u => u.status === 'pending').length, betaActive: betaPeople().filter(u => u.status === 'active').length, betaCap: BETA_CAP, suspended: providerOwners().filter(u => u.status === 'suspended').length,
       apptsToday: appts.filter(a => a.start >= t0.getTime() && a.start < t0.getTime() + DAY && a.status !== 'cancelled').length,
       visits30: appts.filter(a => a.status === 'done' && a.completedAt > now - 30 * DAY).length,
       rxSent30: rx.filter(r => r.createdAt > now - 30 * DAY && r.status !== 'cancelled').length, rxDispensed30: rx.filter(r => r.dispensedAt > now - 30 * DAY).length,
@@ -802,6 +880,53 @@ app.post('/api/owner/providers/:id/decision', auth, OWNER, (req, res) => {
   ping(owners(), staffIds);
   res.json({ provider: providerView(u) });
 });
+/* Owner: beta sign-ups (patients who registered themselves). Verify, decline, revoke and restore. */
+const betaPeople = () => db.filter('users', u => u.role === 'patient' && !u.sample && !u.demoAccount && !u.registeredBy);
+function betaView(u) {
+  const doc = db.get('users', u.requestedClinicianId || u.primaryClinicianId);
+  return { id: u.id, name: u.name, signupName: u.signupName || u.name, email: u.email, phone: u.phone || '', dob: u.dob || '', status: u.status, createdAt: u.createdAt, note: u.betaNote || '',
+    doctor: doc ? doc.name : '', termsVersion: u.termsVersion || null, termsAcceptedAt: u.termsAcceptedAt || null, approvedAt: u.betaApprovedAt || null, lastSeen: Math.max(0, ...db.filter('sessions', s => s.uid === u.id).map(s => s.lastSeen)) || null,
+    devices: (u.knownDevices || []).length, avatar: avatarUrl(u), hold: holdOf(u) ? { kind: holdOf(u).kind, reason: holdOf(u).reason, until: holdOf(u).until || null } : null };
+}
+app.get('/api/owner/beta', auth, OWNER, (req, res) => {
+  const rank = { pending: 0, active: 1, declined: 2, revoked: 3 };
+  const list = betaPeople().sort((a, b) => ((rank[a.status] ?? 4) - (rank[b.status] ?? 4)) || b.createdAt - a.createdAt).map(betaView);
+  res.json({ people: list, cap: BETA_CAP, active: list.filter(u => u.status === 'active').length, approval: BETA_APPROVAL, termsVersion: BETA.TERMS.version });
+});
+app.post('/api/owner/beta/:id/decision', auth, OWNER, (req, res) => {
+  const u = db.get('users', req.params.id);
+  if (!u || !betaPeople().includes(u)) return res.status(404).json({ error: 'Sign-up not found' });
+  const action = (req.body || {}).action, reason = str((req.body || {}).reason, 500);
+  if (action === 'approve' || action === 'restore') {
+    if (u.status === 'active') return res.status(400).json({ error: 'Already active' });
+    if (betaPeople().filter(x => x.status === 'active').length >= BETA_CAP) return res.status(400).json({ error: 'The beta is full (' + BETA_CAP + ' testers). Revoke someone, or raise BETA_CAP in Render.' });
+    const first = !u.betaApprovedAt;
+    u.status = 'active'; u.betaNote = ''; u.betaApprovedAt = u.betaApprovedAt || Date.now(); u.betaApprovedBy = req.user.id;
+    if (!u.primaryClinicianId && u.requestedClinicianId) {
+      const doc = db.get('users', u.requestedClinicianId);
+      u.primaryClinicianId = doc && activeUser(doc) ? doc.id : (db.find('users', c => c.role === 'clinician' && activeUser(c)) || {}).id;
+      delete u.requestedClinicianId;
+    }
+    if (first) {
+      try { SAMPLE.forPatient(u); } catch (e) { console.error('sample data:', e.message); }
+      if (u.primaryClinicianId) tell(u.primaryClinicianId, { title: 'New patient registered with you: ' + u.name, link: 'patients', mail: { subject: 'A new patient registered with your practice', lines: ['A new patient chose you as their doctor on Telecare.', 'Sign in to see their details.'] } });
+    }
+    tell(u.id, { title: action === 'approve' ? 'Your Telecare beta access is approved' : 'Your Telecare access was restored', mail: { subject: action === 'approve' ? 'You are in: your Telecare beta access is approved' : 'Your Telecare access was restored',
+      lines: [action === 'approve' ? 'Good news: the Telecare team verified your account and your beta access is now active.' : 'Your access to Telecare has been restored.', 'Sign in with the email and password you chose. Please keep Telecare and your sign-in confidential.'] } });
+  } else if (action === 'decline' || action === 'revoke') {
+    if (action === 'revoke' && reason.length < 5) return res.status(400).json({ error: 'Give a reason for revoking access' });
+    if (action === 'decline' && u.status !== 'pending') return res.status(400).json({ error: 'Only a waiting sign-up can be declined' });
+    u.status = action === 'decline' ? 'declined' : 'revoked'; u.betaNote = reason; revokeSessions(u.id);
+    tell(u.id, { title: action === 'decline' ? 'Your beta request was not approved' : 'Your Telecare access was revoked', mail: { subject: action === 'decline' ? 'Your Telecare beta request' : 'Your Telecare access was revoked',
+      lines: action === 'decline' ? ['Thank you for your interest in Telecare. We are not able to approve your beta request at this time.', reason ? 'Note: ' + reason : 'The beta has a limited number of places.']
+        : ['Your access to the Telecare beta has been revoked.', 'Reason: ' + reason, 'Your obligations under the beta confidentiality and copyright notice continue.'] } });
+  } else return res.status(400).json({ error: 'Unknown action' });
+  db.save();
+  audit(req.user, { approve: 'Approved beta tester', restore: 'Restored beta tester', decline: 'Declined beta sign-up', revoke: 'Revoked beta tester' }[action], u.name + ' (' + u.email + ')' + (reason ? ': ' + reason : ''), { flag: 'security' });
+  ping(owners(), u.id);
+  res.json({ person: betaView(u) });
+});
+
 /* Owner: find any account and create a one-time password reset link (for when email cannot be delivered).
    Shows names, emails, roles and organisations only, never health information. */
 app.get('/api/owner/users', auth, OWNER, (req, res) => {
@@ -810,7 +935,7 @@ app.get('/api/owner/users', auth, OWNER, (req, res) => {
   const list = db.filter('users', u => !u.sample && (!q || (u.name + ' ' + u.email).toLowerCase().includes(q)))
     .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 200)
     .map(u => ({ id: u.id, name: u.name, email: u.email, role: u.role, roleLabel: u.role === 'pharmacist' && isOrgOwner(u) ? 'Pharmacy manager' : u.role === 'pharmacist' ? 'Pharmacist' : ROLE[u.role],
-      org: (orgOf(u) || {}).name || '', status: u.disabled ? 'disabled' : u.status, createdAt: u.createdAt, locked: !!(u.lockedUntil && u.lockedUntil > Date.now()), avatar: avatarUrl(u) }));
+      org: (orgOf(u) || {}).name || '', status: u.disabled ? 'disabled' : u.status, hold: holdOf(u) ? { kind: holdOf(u).kind, reason: holdOf(u).reason, at: holdOf(u).at, until: holdOf(u).until || null } : null, self: u.id === req.user.id, createdAt: u.createdAt, locked: !!(u.lockedUntil && u.lockedUntil > Date.now()), avatar: avatarUrl(u) }));
   res.json({ users: list, total: db.filter('users', u => !u.sample).length });
 });
 app.post('/api/owner/users/:id/reset', auth, OWNER, async (req, res) => {
@@ -822,6 +947,31 @@ app.post('/api/owner/users/:id/reset', auth, OWNER, async (req, res) => {
   audit(req.user, 'Created password reset link', u.name + ' (' + u.email + ')', { flag: 'security' });
   res.json({ link, emailed: !!(r && r.status === 'sent') });
 });
+/* Owner: suspend, revoke or restore any single account. Records are kept; the person is signed out everywhere at once. */
+app.post('/api/owner/users/:id/access', auth, OWNER, (req, res) => {
+  const u = db.get('users', req.params.id);
+  if (!u || u.sample) return res.status(404).json({ error: 'Account not found' });
+  if (u.id === req.user.id) return res.status(400).json({ error: 'You cannot suspend or revoke your own account' });
+  const b = req.body || {}, action = b.action, reason = str(b.reason, 500), days = Number(b.days) || 0;
+  if (action === 'suspend' || action === 'revoke') {
+    if (reason.length < 5) return res.status(400).json({ error: 'Give a reason (at least 5 characters)' });
+    if (action === 'suspend' && days && (days < 1 || days > 365)) return res.status(400).json({ error: 'Choose between 1 and 365 days' });
+    u.accessHold = { kind: action === 'suspend' ? 'suspended' : 'revoked', reason, at: Date.now(), by: req.user.id, until: action === 'suspend' && days ? Date.now() + days * DAY : null };
+    revokeSessions(u.id);
+    const until = u.accessHold.until ? ' until ' + fmtWhen(u.accessHold.until) : '';
+    tell(u.id, { title: action === 'suspend' ? 'Your Telecare access is suspended' : 'Your Telecare access was revoked', mail: { subject: action === 'suspend' ? 'Your Telecare access is suspended' : 'Your Telecare access was revoked',
+      lines: action === 'suspend' ? ['Your access to Telecare has been suspended' + until + '.', 'Reason: ' + reason, 'Contact the Telecare team if you have questions.']
+        : ['Your access to Telecare has been revoked.', 'Reason: ' + reason, 'Your obligations under the beta confidentiality and copyright notice continue.'] } });
+  } else if (action === 'restore') {
+    if (!u.accessHold) return res.status(400).json({ error: 'This account is not suspended or revoked' });
+    u.accessHold = null;
+    tell(u.id, { title: 'Your Telecare access was restored', mail: { subject: 'Your Telecare access was restored', lines: ['Your access to Telecare has been restored. You can sign in again.'] } });
+  } else return res.status(400).json({ error: 'Unknown action' });
+  db.save();
+  audit(req.user, { suspend: 'Suspended account', revoke: 'Revoked account', restore: 'Restored account' }[action], u.name + ' (' + u.email + ')' + (reason ? ': ' + reason : '') + (action === 'suspend' ? (days ? ', ' + days + ' days' : ', until restored') : ''), { flag: 'security' });
+  ping(owners(), u.id);
+  res.json({ ok: true });
+});
 app.get('/api/owner/outbox', auth, OWNER, (req, res) => {
   res.json({ emails: db.all('outbox').slice(-200).reverse().map(e => ({ ...e, toName: nameOf(e.uid) })), configured: mailer.configured, from: mailer.from });
 });
@@ -832,7 +982,7 @@ app.get('/api/owner/outbox', auth, OWNER, (req, res) => {
 app.get('/api/meta', auth, async (req, res) => {
   const u = req.user;
   const out = { em: REF.EM_CODES, icd: REF.ICD10, pharmacies: pharmacyNames(), insurers: REF.INSURERS, coveragePct: REF.COVERAGE_PCT,
-    labs: Object.entries(REF.LAB_TESTS).map(([key, t]) => ({ key, name: t.name })), idleMs: IDLE_MS, emailConfigured: mailer.configured,
+    labs: Object.entries(REF.LAB_TESTS).map(([key, t]) => ({ key, name: t.name })), idleMs: IDLE_MS, emailConfigured: mailer.configured, watermark: WATERMARK, copyright: '© ' + new Date().getFullYear() + ' Savvy Tech. All rights reserved. Confidential beta.',
     clinicians: (u.role === 'patient' ? bookableClinicians(u) : (u.role === 'clinician' || u.role === 'admin') ? clinicianIdsOf(u.practiceId).map(id => db.get('users', id)) : []).map(brief),
     docCategories: u.role === 'patient' ? PATIENT_DOC_CATS : VERIFY_DOC_CATS, iceServers: VIDEO.enabled ? [] : await iceServers(), videoProvider: VIDEO.provider };
   if (u.role === 'clinician') { out.directory = db.filter('users', x => x.role === 'clinician' && x.id !== u.id && activeUser(x)).map(brief); out.fees = feesOf(u); }
@@ -843,7 +993,7 @@ app.get('/api/meta', auth, async (req, res) => {
 app.get('/api/summary', auth, (req, res) => {
   const me = req.user;
   const unreadNotes = db.filter('notifications', n => n.uid === me.id && !n.read).length;
-  if (me.role === 'owner') return res.json({ unreadNotifications: unreadNotes, pending: providerOwners().filter(u => u.status === 'pending').length, openTickets: db.filter('tickets', t => t.status !== 'resolved' && t.unreadOwner).length });
+  if (me.role === 'owner') return res.json({ unreadNotifications: unreadNotes, pending: providerOwners().filter(u => u.status === 'pending').length, betaPending: betaPeople().filter(u => u.status === 'pending').length, openTickets: db.filter('tickets', t => t.status !== 'resolved' && t.unreadOwner).length });
   if (me.role === 'patient') {
     const inv = db.filter('invoices', i => i.patientId === me.id && i.status === 'open');
     return res.json({ unreadNotifications: unreadNotes,
