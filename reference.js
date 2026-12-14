@@ -10,21 +10,11 @@ const EM_CODES = {
   '99215': { desc: 'Telehealth visit, established patient, high complexity', fee: 190 }
 };
 
-const ICD10 = [
-  ['E11.9', 'Type 2 diabetes mellitus without complications'],
-  ['I10', 'Essential (primary) hypertension'],
-  ['E78.5', 'Hyperlipidaemia, unspecified'],
-  ['L20.9', 'Atopic dermatitis, unspecified'],
-  ['L30.9', 'Dermatitis, unspecified'],
-  ['J06.9', 'Acute upper respiratory infection, unspecified'],
-  ['J02.9', 'Acute pharyngitis, unspecified'],
-  ['R51.9', 'Headache, unspecified'],
-  ['K52.9', 'Noninfective gastroenteritis and colitis, unspecified'],
-  ['N39.0', 'Urinary tract infection, site not specified'],
-  ['M54.50', 'Low back pain, unspecified'],
-  ['R50.9', 'Fever, unspecified'],
-  ['Z76.0', 'Encounter for issue of repeat prescription']
-].map(([code, name]) => ({ code, name }));
+/* Common diagnoses shown first in pickers. Every WHO ICD-10 code can be searched (icd.js); names come from WHO ICD-10 2019. */
+const ICD = require('./icd');
+const ICD10 = ['E11.9', 'E10.9', 'I10', 'E78.5', 'E66.9', 'I25.9', 'N18.9', 'J06.9', 'J02.9', 'J20.9', 'J18.9', 'J45.9', 'J30.4', 'R05', 'R50.9', 'R51', 'R10.4',
+  'K52.9', 'K21.9', 'K59.0', 'N39.0', 'M54.5', 'M25.5', 'L20.9', 'L30.9', 'L03.9', 'H10.9', 'A97.9', 'A92.0', 'A92.5', 'D57.1', 'D64.9', 'F32.9', 'F41.9',
+  'Z00.0', 'Z34.9', 'Z76.0'].map(code => ({ code, name: ICD.describe(code).name }));
 
 const LAB_TESTS = {
   HBA1C: { name: 'Hemoglobin A1c', items: [{ name: 'Hemoglobin A1c', unit: '%', lo: 4.0, hi: 5.6, dec: 1 }] },

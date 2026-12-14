@@ -35,6 +35,15 @@ Allergies patients report for themselves are added to their record and marked "R
 
 **Medical history.** In **My health**, patients record their blood type, illnesses, current medicines, allergies, family history, operations, smoking, alcohol and pregnancy. They can also upload past records. Doctors see this in the chart, and it is included in the FHIR record (blood type as LOINC 882-1, family history as FamilyMemberHistory).
 
+## Diagnosis codes: ICD-9-CM, ICD-10 and ICD-11 (v5.35)
+
+* **Stored in WHO ICD-10 (2019),** the version Grenada reports to WHO. All 12,246 WHO ICD-10 codes can be searched, not only the common list.
+* **ICD-9-CM** (version 32, the final release): every ICD-10 code carries its ICD-9-CM equivalent from the CMS General Equivalence Mappings, marked "approx." where the match is not exact. Doctors can search in ICD-9-CM; the choice is saved as the matching ICD-10 code.
+* **ICD-11 (WHO MMS):** switched on by adding WHO's official mapping tables to the `icd` folder: `10To11MapToOneCategory.txt` and `11To10MapToOneCategory.txt` (ICD-11 browser, Info tab, "ICD-10 / ICD-11 mapping tables"). Until then ICD-11 shows as "not switched on".
+* **Each doctor chooses** the system they search and read in (Profile, Diagnosis codes, or the switch on the diagnosis picker). `ICD_SYSTEM` sets the default for everyone (9, 10 or 11; default 10).
+* **FHIR export** sends each diagnosis in ICD-10, ICD-11 (when on) and ICD-9-CM (exact matches only). FHIR import accepts any of the three.
+* Older Telecare codes R51.9 and M54.50 (US ICD-10-CM spellings) are read as WHO R51 and M54.5.
+
 ## Closed beta protection (v5.33)
 
 * **Beta notice.** Everyone who signs up must tick that they agree to the *Telecare Beta: Confidentiality and Copyright Notice* (text in `beta.js`). The version, time, a hashed network address and the browser are kept with the account as proof. Invited staff agree on their first sign-in. To change the notice, edit `beta.js` and raise `TERMS.version`; everyone is asked to agree again.

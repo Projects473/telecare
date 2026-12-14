@@ -18,6 +18,11 @@
  */
 const crypto = require('crypto');
 
+const ICD = require('./icd');
+const ICD9 = 'http://hl7.org/fhir/sid/icd-9-cm', ICD11 = 'http://id.who.int/icd/release/11/mms';
+/* one diagnosis as FHIR codings in every system we know it in */
+const dxCodings = code => { const d = ICD.describe(code); if (!d) return code ? [{ system: 'http://hl7.org/fhir/sid/icd-10', code: String(code) }] : [];
+  return [{ system: 'http://hl7.org/fhir/sid/icd-10', code: d.code, display: d.name }, d.icd11 && { system: ICD11, code: d.icd11.code, display: d.icd11.name }, d.icd9 && !d.icd9.approx && { system: ICD9, code: d.icd9.code, display: d.icd9.name }].filter(Boolean); };
 module.exports = function setupFhir(ctx) {
   const { app, express, db, audit, str, BASE_URL, auth, only, patientFor, canTreat, activeUser, tell, SEC } = ctx;
   const FHIR_BASE = BASE_URL + '/fhir/R4';
@@ -91,7 +96,7 @@ module.exports = function setupFhir(ctx) {
       clinicalStatus: { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/condition-clinical', code: 'active' }] },
       verificationStatus: { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/condition-ver-status', code: 'confirmed' }] },
       category: [{ coding: [{ system: 'http://terminology.hl7.org/CodeSystem/condition-category', code: 'problem-list-item', display: 'Problem List Item' }] }],
-      code: { coding: c.code && /^[A-Z]\d/.test(c.code) ? [{ system: ICD10, code: c.code, display: c.name }] : undefined, text: c.name },
+      code: { coding: c.code && ICD.valid(c.code) ? dxCodings(c.code) : undefined, text: c.name },
       subject: subj(p), onsetString: c.since || undefined, note: c.source ? [{ text: 'Imported from ' + c.source }] : undefined }));
   }
   function Allergies(p) {
@@ -169,7 +174,7 @@ module.exports = function setupFhir(ctx) {
       type: [{ text: a.visitType || 'Video visit' }], subject: subj(p),
       participant: a.clinicianId ? [{ individual: ref('Practitioner', fid(a.clinicianId), nameOf(a.clinicianId)) }] : undefined,
       period: { start: iso(a.start), end: iso(a.completedAt || (a.start && a.duration ? a.start + a.duration * 6e4 : undefined)) },
-      reasonCode: [a.reason && { text: a.reason }, ...((a.dx || []).map(c => ({ coding: [{ system: ICD10, code: typeof c === 'string' ? c : c.code }] })))].filter(Boolean) }));
+      reasonCode: [a.reason && { text: a.reason }, ...((a.dx || []).map(c => ({ coding: dxCodings(typeof c === 'string' ? c : c.code) })))].filter(Boolean) }));
   }
   /* what the patient reported themselves in their medical history */
   const BLOOD_SNOMED = { 'A+': '278149003', 'A-': '278152006', 'B+': '278150003', 'B-': '278153001', 'AB+': '278151004', 'AB-': '278154007', 'O+': '278147001', 'O-': '278148006' };
@@ -416,8 +421,9 @@ module.exports = function setupFhir(ctx) {
           const st = codeIn(r.clinicalStatus, 'http://terminology.hl7.org/CodeSystem/condition-clinical');
           if (st && !['active', 'recurrence', 'relapse'].includes(st)) { skipped['Resolved conditions'] = (skipped['Resolved conditions'] || 0) + 1; break; }
           const name = ccText(r.code); if (!name) break;
-          const code = codeIn(r.code, ICD10) || codeIn(r.code, 'http://hl7.org/fhir/sid/icd-10-cm') || '';
-          add('condition', name, code ? 'ICD-10 ' + code : 'Condition', { name, code, since: isoDay(r.onsetDateTime || r.onsetString || (r.onsetPeriod || {}).start || r.recordedDate).slice(0, 4) }, isoDay(r.recordedDate || r.onsetDateTime));
+          const raw10 = codeIn(r.code, ICD10) || codeIn(r.code, 'http://hl7.org/fhir/sid/icd-10-cm') || '', raw11 = codeIn(r.code, ICD11), raw9 = codeIn(r.code, ICD9);
+          const code = (raw10 && (ICD.toIcd10(raw10, '10') || ICD.toIcd10(raw10.replace(/(\.\d)\d+$/, '$1'), '10'))) || (raw11 && ICD.toIcd10(raw11, '11')) || (raw9 && ICD.toIcd10(raw9, '9')) || raw10 || '';
+          add('condition', name, code ? 'ICD-10 ' + code + (raw11 && !raw10 ? ' (from ICD-11 ' + raw11 + ')' : raw9 && !raw10 ? ' (from ICD-9 ' + raw9 + ')' : '') : 'Condition', { name, code, since: isoDay(r.onsetDateTime || r.onsetString || (r.onsetPeriod || {}).start || r.recordedDate).slice(0, 4) }, isoDay(r.recordedDate || r.onsetDateTime));
           break; }
         case 'AllergyIntolerance': {
           const st = codeIn(r.clinicalStatus, 'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical');

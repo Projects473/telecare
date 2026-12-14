@@ -32,6 +32,8 @@ const SAMPLE = require('./sample')(db);
 const VIDEO = require('./video');
 const SCHED = require('./schedule');
 const BETA = require('./beta');
+const ICD = require('./icd');
+const ICD_DEFAULT = ['9', '10', '11'].includes(process.env.ICD_SYSTEM) && (process.env.ICD_SYSTEM !== '11' || ICD.icd11On) ? process.env.ICD_SYSTEM : '10';   // coding system doctors see by default
 SEC.setVideoOrigin(VIDEO.origin, VIDEO.connect);
 
 const PORT = process.env.PORT || 4000;
@@ -83,7 +85,7 @@ async function iceServers() {
 }
 
 /* BUILD changes whenever the app's files change; open pages compare it and reload themselves onto the new version */
-const BUILD = (() => { const h = require('crypto').createHash('sha1'); for (const f of ['app.js', 'portal.js', 'hospital.js', 'care.js', 'styles.css', 'index.html']) { try { h.update(require('fs').readFileSync(path.join(__dirname, 'public', f))); } catch {} } return h.digest('hex').slice(0, 10); })();
+const BUILD = (() => { const h = require('crypto').createHash('sha1'); for (const f of ['app.js', 'portal.js', 'hospital.js', 'care.js', 'hours.js', 'icd.js', 'styles.css', 'index.html']) { try { h.update(require('fs').readFileSync(path.join(__dirname, 'public', f))); } catch {} } return h.digest('hex').slice(0, 10); })();
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -405,7 +407,7 @@ function apptView(a, viewer) {
   const p = db.get('users', a.patientId);
   const v = { ...a, patient: { ...brief(p), phone: p && p.phone, email: p && p.email }, clinician: brief(db.get('users', a.clinicianId)), bookedByName: a.bookedBy ? nameOf(a.bookedBy) : null,
     prescriptions: db.filter('prescriptions', r => r.appointmentId === a.id && r.status !== 'cancelled').map(rxView),
-    labs: db.filter('labs', l => l.appointmentId === a.id) };
+    labs: db.filter('labs', l => l.appointmentId === a.id), dxInfo: (a.dx || []).map(ICD.describe).filter(Boolean) };
   v.photos = (a.photoIds || []).map(id => db.get('documents', id)).filter(d => d && !d.deleted).map(d => ({ id: d.id, url: '/api/documents/' + d.id + '/file', filename: d.filename }));
   if (viewer && viewer.role === 'admin') ['note', 'intake', 'summary', 'prescriptions', 'labs', 'dx', 'avs', 'instructions', 'emCode', 'photos', 'photoIds', 'reportedAllergies', 'currentMeds'].forEach(k => delete v[k]);
   if (viewer && viewer.role === 'patient') delete v.adminNote;
@@ -566,6 +568,7 @@ app.patch('/api/me', auth, (req, res) => {
   if (b.title != null && u.role !== 'patient') u.title = str(b.title, 80);
   if (b.bio != null && u.role === 'clinician') u.bio = str(b.bio, 600);
   if (b.emailNotifications != null) u.emailNotifications = !!b.emailNotifications;
+  if (b.icdSystem != null && ICD.SYSTEMS().some(x => x.id === b.icdSystem && x.on)) u.icdSystem = b.icdSystem;
   db.save(); audit(u, 'Updated own profile', '');
   res.json({ user: publicUser(u) });
 });
@@ -979,9 +982,23 @@ app.get('/api/owner/outbox', auth, OWNER, (req, res) => {
 /* ======================================================================
    META & SUMMARY
    ====================================================================== */
+/* diagnosis codes: search in ICD-9-CM, ICD-10 or ICD-11; every result carries the WHO ICD-10 code that is stored */
+const icdLimit = SEC.limiter(120, 60e3);
+app.get('/api/icd/search', auth, (req, res) => {
+  if (req.user.role === 'patient') return res.status(403).json({ error: 'You do not have access to this' });
+  if (icdLimit(req.user.id)) return res.status(429).json({ error: 'Too many searches. Please slow down.' });
+  const sys = ['9', '10', '11'].includes(req.query.system) ? req.query.system : '10';
+  if (sys === '11' && !ICD.icd11On) return res.status(400).json({ error: 'ICD-11 is not switched on yet' });
+  res.json({ results: ICD.search(str(req.query.q, 80), sys, 30) });
+});
+app.get('/api/icd/describe', auth, (req, res) => {
+  const codes = str(req.query.codes, 600).split(',').map(x => x.trim()).filter(Boolean).slice(0, 50);
+  res.json({ codes: codes.map(c => { const d = ICD.describe(c); return d && { ...d, asked: c }; }).filter(Boolean) });
+});
 app.get('/api/meta', auth, async (req, res) => {
   const u = req.user;
-  const out = { em: REF.EM_CODES, icd: REF.ICD10, pharmacies: pharmacyNames(), insurers: REF.INSURERS, coveragePct: REF.COVERAGE_PCT,
+  const sys = ICD.SYSTEMS().some(x => x.id === u.icdSystem && x.on) ? u.icdSystem : ICD_DEFAULT;
+  const out = { em: REF.EM_CODES, icd: REF.ICD10.map(x => ICD.describe(x.code)), icdSystems: ICD.SYSTEMS(), icdSystem: sys, pharmacies: pharmacyNames(), insurers: REF.INSURERS, coveragePct: REF.COVERAGE_PCT,
     labs: Object.entries(REF.LAB_TESTS).map(([key, t]) => ({ key, name: t.name })), idleMs: IDLE_MS, emailConfigured: mailer.configured, watermark: WATERMARK, copyright: '© ' + new Date().getFullYear() + ' Savvy Tech. All rights reserved. Confidential beta.',
     clinicians: (u.role === 'patient' ? bookableClinicians(u) : (u.role === 'clinician' || u.role === 'admin') ? clinicianIdsOf(u.practiceId).map(id => db.get('users', id)) : []).map(brief),
     docCategories: u.role === 'patient' ? PATIENT_DOC_CATS : VERIFY_DOC_CATS, iceServers: VIDEO.enabled ? [] : await iceServers(), videoProvider: VIDEO.provider };
@@ -1479,7 +1496,7 @@ app.patch('/api/appointments/:id', auth, CLIN, (req, res) => {
   if (b.note != null) patch.note = str(b.note, 20000);
   if (b.instructions != null) patch.instructions = str(b.instructions, 8000);
   if (b.emCode !== undefined) patch.emCode = REF.EM_CODES[b.emCode] ? b.emCode : null;
-  if (Array.isArray(b.dx)) patch.dx = b.dx.filter(c => REF.ICD10.some(x => x.code === c)).slice(0, 12);
+  if (Array.isArray(b.dx)) patch.dx = [...new Set(b.dx.filter(ICD.valid).map(ICD.canon))].slice(0, 12);
   if (b.followUp != null) patch.followUp = str(b.followUp, 40);
   if (b.status && ['scheduled', 'checked_in', 'in_progress'].includes(b.status)) patch.status = b.status;
   db.update('appointments', a.id, patch);
@@ -1493,7 +1510,7 @@ app.post('/api/appointments/:id/complete', auth, CLIN, (req, res) => {
   const b = req.body || {}, doc = req.user, fees = feesOf(doc);
   const code = b.emCode || a.emCode;
   if (!REF.EM_CODES[code]) return res.status(400).json({ error: 'Choose a visit level before signing' });
-  const dx = (Array.isArray(b.dx) ? b.dx : a.dx).filter(c => REF.ICD10.some(x => x.code === c));
+  const dx = [...new Set((Array.isArray(b.dx) ? b.dx : a.dx).filter(ICD.valid).map(ICD.canon))];
   if (!dx.length) return res.status(400).json({ error: 'Add at least one diagnosis before signing' });
   const note = b.note != null ? str(b.note, 20000) : a.note;
   if (!note) return res.status(400).json({ error: 'Write the visit note before signing' });
@@ -1501,7 +1518,7 @@ app.post('/api/appointments/:id/complete', auth, CLIN, (req, res) => {
   const followUp = b.followUp != null ? str(b.followUp, 40) : a.followUp;
   const p = db.get('users', a.patientId), done = Date.now();
   const rx = db.filter('prescriptions', r => r.appointmentId === a.id && r.status !== 'cancelled');
-  const avs = { date: done, clinician: doc.name, diagnoses: dx.map(c => REF.ICD10.find(x => x.code === c)),
+  const avs = { date: done, clinician: doc.name, diagnoses: dx.map(ICD.describe),
     instructions, medications: rx.map(r => r.name + ', ' + r.directions), followUp, labs: db.filter('labs', l => l.appointmentId === a.id).map(l => l.name) };
   // the doctor's own fees: the visit fee (covered by insurance) plus any extra items (paid by the patient)
   const visit = fees.visits.find(v => v.code === code) || { label: REF.EM_CODES[code].desc, amount: REF.EM_CODES[code].fee };

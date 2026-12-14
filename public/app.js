@@ -62,7 +62,8 @@ async function api(path, opts = {}) {
     body: opts.body ? JSON.stringify(opts.body) : undefined });
   const data = await res.json().catch(() => ({}));
   if (!bg && res.ok) S.lastServerTouch = Date.now();
-  if (res.ok && path === '/availability' && data.schedules) S.sched = data.schedules;   // doctors' hours and time off, so only bookable times are shown
+  if (res.ok && path === '/availability' && data.schedules) S.sched = data.schedules;
+  if (res.ok && (typeof ICDUI !== 'undefined')) { if (data.icd) ICDUI.remember(data.icd); const dxs = o => o && typeof o === 'object' && (o.dxInfo && ICDUI.remember(o.dxInfo)); dxs(data.appointment); (data.appointments || []).forEach(dxs); (data.visits || []).forEach(dxs); }   // doctors' hours and time off, so only bookable times are shown
   if (!res.ok) {
     if (res.status === 401 && S.user && !opts.quiet) signedOut(data.code === 'session_expired' ? data.error : 'Your session ended. Please sign in again.');
     if (res.status === 403 && S.user && /^gate_/.test(data.code || '')) showGate(data.code.slice(5));
@@ -119,7 +120,7 @@ const CL = { submitted: ['Submitted', 'warn'], paid: ['Insurer paid', 'good'], d
 const claimPill = c => `<span class="pill ${(CL[c] || ['', 'neutral'])[1]}">${(CL[c] || [c])[0]}</span>`;
 const flagCount = l => (l.results || []).filter(r => r.flag !== 'N').length;
 const flagPill = l => { const n = flagCount(l); return n ? `<span class="pill crit">${n} outside range</span>` : `<span class="pill good">Normal</span>`; };
-const dxName = code => ((S.meta.icd || []).find(x => x.code === code) || {}).name || code;
+const dxName = code => (typeof ICDUI !== 'undefined') ? (ICDUI.ensure([code], () => S.user && render()), ICDUI.shown(code, '10').name) : code;   // patients always read the plain name
 const ageSex = p => [age(p.dob) !== '' ? age(p.dob) + ' y' : '', p.sex].filter(Boolean).join(' · ');
 
 /* ======================= charts ======================= */
@@ -1308,10 +1309,15 @@ function chartSummary(p, C, save) {
   };
   const conds = p.conditions || [], alls = p.allergies || [], meds = (p.meds || []), imms = p.immunizations || [];
   const srcTag = x => x.source ? ` <span class="pill neutral srctag" title="Imported from ${esc(x.source)}">${ic('link', 11)}${esc(x.source)}</span>` : '';
-  g.append(listEditor('Problem list', conds, c => `${esc(c.name)} <span class="faint small">${esc(c.code || '')}${c.since ? ' · since ' + esc(c.since) : ''}</span>${srcTag(c)}`,
-    `<select name="code" aria-label="Diagnosis">${S.meta.icd.map(x => `<option value="${x.code}">${esc(x.code)} ${esc(x.name)}</option>`).join('')}</select><input name="since" type="text" placeholder="Since (year)" aria-label="Since">`,
-    f => { const code = f.code.value, x = S.meta.icd.find(i => i.code === code); if (conds.some(c => c.code === code)) throw new Error('Already on the problem list'); return save({ conditions: conds.concat({ code, name: x.name, since: f.since.value }) }); },
-    i => save({ conditions: conds.filter((_, j) => j !== i) })));
+  let probPick = null;
+  ICDUI.ensure(conds.map(c => c.code).filter(Boolean), () => render());
+  const condCode = c => { if (!c.code) return ''; const s = ICDUI.shown(c.code); return `<span title="${esc(ICDUI.all(c.code))}">${esc(ICDUI.NAMES[s.system] + ' ' + s.code)}</span>`; };
+  const probCard = listEditor('Problem list', conds, c => `${esc(c.name)} <span class="faint small">${condCode(c)}${c.since ? ' · since ' + esc(c.since) : ''}</span>${srcTag(c)}`,
+    `<div class="icdslot" style="flex:1 1 100%"></div><input name="since" type="text" placeholder="Since (year)" aria-label="Since">`,
+    f => { if (!probPick) throw new Error('Search for and choose a diagnosis first'); const x = probPick; if (conds.some(c => c.code === x.code)) throw new Error('Already on the problem list'); return save({ conditions: conds.concat({ code: x.code, name: x.name, since: f.since.value }) }); },
+    i => save({ conditions: conds.filter((_, j) => j !== i) }));
+  probCard.querySelector('.icdslot').append(ICDUI.picker({ single: true, onPick: d => { probPick = d; }, placeholder: 'Search for a condition or code' }));
+  g.append(probCard);
   g.append(listEditor('Medications', meds, m => `${esc(m.name)} ${esc(m.dose || '')} <span class="faint small">${esc(m.freq || '')}</span>${srcTag(m)}`,
     `<input name="name" type="text" placeholder="Medication" aria-label="Medication" required><input name="dose" type="text" placeholder="Dose" aria-label="Dose"><input name="freq" type="text" placeholder="How often" aria-label="Frequency">`,
     f => { if (!f.name.value.trim()) throw new Error('Enter a medication'); return save({ meds: meds.concat({ name: f.name.value, dose: f.dose.value, freq: f.freq.value, status: 'active' }) }); },
@@ -1381,10 +1387,10 @@ function suggestCoding(a, p) {
   if (/cholesterol|lipid/.test(hay)) dx.push('E78.5');
   if (/rash|eczema|dermat|itch|skin/.test(hay)) dx.push('L20.9');
   if (/cough|cold|throat|congest|respir/.test(hay)) dx.push('J06.9');
-  if (/headache/.test(hay)) dx.push('R51.9');
+  if (/headache/.test(hay)) dx.push('R51');
   if (/stomach|diarr|vomit|digest|nause/.test(hay)) dx.push('K52.9');
   if (/urin/.test(hay)) dx.push('N39.0');
-  if (/back pain/.test(hay)) dx.push('M54.50');
+  if (/back pain/.test(hay)) dx.push('M54.5');
   if (/fever/.test(hay) && !dx.length) dx.push('R50.9');
   if (/refill|repeat prescription/.test(hay) && !dx.length) dx.push('Z76.0');
   const code = dx.length >= 2 ? '99214' : dx[0] === 'Z76.0' ? '99212' : '99213';
@@ -1442,7 +1448,7 @@ CV.encounter = async aid => {
   if (done) {
     const inv = C.invoices.find(i => i.id === a.invoiceId);
     right.append(card('Signed note', `<div class="note-box">${esc(a.note)}</div><p class="small muted" style="margin-top:8px">Signed ${fmtDT(a.completedAt)}</p>`));
-    right.append(card('After visit summary sent to patient', `<div class="sec"><h4>Diagnoses</h4>${(a.dx || []).map(c => `<div class="kv"><span style="color:var(--fg)">${esc(dxName(c))}</span><span>${esc(c)}</span></div>`).join('')}</div><div class="sec"><h4>Instructions</h4><div class="note-box">${esc(a.instructions || '-')}</div></div><div class="sec"><h4>Prescriptions</h4>${a.prescriptions.map(r => `<div class="kv"><span style="color:var(--fg)">${esc(r.name)}</span><span>${esc(r.directions)}</span></div>`).join('') || '<p class="muted small">None</p>'}</div><div class="sec"><h4>Follow-up</h4><p>${esc(a.followUp || 'As needed')}</p></div>`));
+    right.append(card('After visit summary sent to patient', `<div class="sec"><h4>Diagnoses</h4>${(a.dx || []).map(c => { const sh = ICDUI.shown(c); return `<div class="kv"><span style="color:var(--fg)">${esc(sh.name)}</span><span title="${esc(ICDUI.all(c))}">${esc(ICDUI.NAMES[sh.system] + ' ' + sh.code)}</span></div>`; }).join('')}</div><div class="sec"><h4>Instructions</h4><div class="note-box">${esc(a.instructions || '-')}</div></div><div class="sec"><h4>Prescriptions</h4>${a.prescriptions.map(r => `<div class="kv"><span style="color:var(--fg)">${esc(r.name)}</span><span>${esc(r.directions)}</span></div>`).join('') || '<p class="muted small">None</p>'}</div><div class="sec"><h4>Follow-up</h4><p>${esc(a.followUp || 'As needed')}</p></div>`));
     if (inv) right.append(card('Charge and claim', invoiceTable([inv], false)));
     return wrap(back, head, (() => { const g = h('<div class="enc"></div>'); g.append(left, right); return g; })());
   }
@@ -1493,12 +1499,13 @@ CV.encounter = async aid => {
   const cb = h(`<div class="card-body">
     <div class="frow"><div class="field" style="margin:0"><label for="enc_em">Visit level (E/M, telehealth)</label><select id="enc_em">${myFees().visits.map(x => `<option value="${x.code}" ${x.code === (a.emCode || sug.code) ? 'selected' : ''}>${x.code}-95 · ${esc(x.label)} · ${money(x.amount)}</option>`).join('')}</select></div>
     <div class="field" style="margin:0"><label for="enc_fu">Follow-up</label><select id="enc_fu">${['As needed', '1 week', '2 weeks', '4 weeks', '6 weeks', '3 months'].map(x => `<option ${x === (a.followUp || '4 weeks') ? 'selected' : ''}>${x}</option>`).join('')}</select></div></div>
-    <div class="field"><label>Diagnoses (ICD-10)</label><div class="dxpick" id="dxpick"></div></div>
+    <div class="field"><label>Diagnoses</label><div id="dxpick"></div></div>
     ${myFees().extras.length ? `<div class="field"><label>Extra items (your fees, paid by the patient)</label><div class="wrapflex" id="enc_extras">${myFees().extras.map(x => `<label class="check" style="margin:0 12px 0 0"><input type="checkbox" value="${esc(x.id)}"> ${esc(x.label)} · ${money(x.amount)}</label>`).join('')}</div></div>` : ''}
     <p class="small faint" style="margin-top:8px">Fees come from your fee schedule. <a href="#/fees">Edit fees</a></p></div>`);
   coding.append(cb);
   const dxp = cb.querySelector('#dxpick');
-  S.meta.icd.forEach(x => { const b = h(`<button type="button" class="${dxSel.has(x.code) ? 'on' : ''}" title="${esc(x.name)}">${esc(x.code)} · ${esc(x.name.length > 34 ? x.name.slice(0, 32) + '…' : x.name)}</button>`); b.onclick = () => { dxSel.has(x.code) ? dxSel.delete(x.code) : dxSel.add(x.code); b.classList.toggle('on'); updEst(); }; dxp.append(b); });
+  if (a.dxInfo) ICDUI.remember(a.dxInfo);
+  dxp.append(ICDUI.picker({ selected: dxSel, onChange: () => updEst() }));
   const sign = h(`<div class="signbar"><div class="small" id="enc_est"></div></div>`);
   const updEst = () => {
     const code = cb.querySelector('#enc_em').value, visit = myVisitFee(code), self = /self/i.test(p.insurer || 'Self-pay');

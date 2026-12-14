@@ -443,6 +443,13 @@ async function staffProfilePage() {
     <div style="margin-top:14px"><button class="btn btn-primary" type="submit">Save</button></div></form>`);
   f.onsubmit = async e => { e.preventDefault(); try { const r = await api('/me', { method: 'PATCH', body: { name: val(f, '#sp_name'), title: val(f, '#sp_title'), phone: val(f, '#sp_phone'), bio: f.querySelector('#sp_bio') ? val(f, '#sp_bio') : undefined } }); S.user = Object.assign(S.user, r.user); toast('Profile saved'); refreshMe(); } catch (x) { toast(x.message, true); } };
   const g = h('<div class="grid g2"></div>'); g.append(photoCard(), emailPrefCard());
+  if (['clinician', 'nurse'].includes(u.role) && (typeof ICDUI !== 'undefined')) {
+    const ic2 = card('Diagnosis codes');
+    const body = h(`<div class="card-body"><p class="small muted" style="margin-top:0">Choose the coding system you search and read diagnoses in. Diagnoses are always saved in WHO ICD-10, the version Grenada reports to WHO, with the matching ICD-11 and ICD-9-CM codes kept alongside.</p><div class="seg icd-sys" role="radiogroup" aria-label="Coding system"></div></div>`);
+    const seg = body.querySelector('.seg');
+    const draw = () => { seg.innerHTML = ''; (S.meta.icdSystems || []).forEach(x => { const b = h(`<button type="button" role="radio" aria-checked="${x.id === ICDUI.sys()}" class="${x.id === ICDUI.sys() ? 'on' : ''}" ${x.on ? '' : 'disabled title="Not switched on yet"'}>${esc(x.label)}</button>`); if (x.on) b.onclick = async () => { await ICDUI.setSystem(x.id); draw(); toast('Diagnoses now show in ' + x.label); }; seg.append(b); }); };
+    draw(); ic2.append(body); g.append(ic2);
+  }
   return wrap(pageHead('Account', 'Profile', 'How you appear on Telecare Grenada.'), g, h('<div style="height:16px"></div>'), f);
 }
 function doctorsCard() {

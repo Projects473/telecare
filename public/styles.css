@@ -776,3 +776,20 @@ body.noscroll{overflow:hidden}
 .welcome-first ul{list-style:none;padding:0;margin:14px auto 0;text-align:left;max-width:360px;display:grid;gap:8px}
 .welcome-first li{display:flex;gap:8px;align-items:center}.welcome-first li svg{color:var(--good);flex:none}
 .welcome-first .callout{text-align:left}
+
+/* ---- diagnosis codes: ICD-9-CM, ICD-10, ICD-11 (v5.35) ---- */
+.icdpick{display:grid;gap:8px}
+.icd-top{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.icd-top .seg{margin:0;flex:none}
+.icd-top .icd-q{flex:1 1 220px;min-width:0}
+.seg.icd-sys button{padding:6px 12px;font-size:13px}
+.icd-res{max-height:260px;overflow:auto;border:1px solid var(--border);border-radius:12px;padding:4px}
+.icd-row{width:100%;text-align:left;background:none;border:0;border-radius:8px;padding:8px 10px;gap:10px;cursor:pointer}
+.icd-row:hover{background:var(--surface-2)}
+.icd-row.on{background:var(--accent-soft)}
+.icd-row[disabled]{opacity:.55;cursor:default}
+.icd-row .icd-code{font-weight:700;font-variant-numeric:tabular-nums;min-width:62px;color:var(--accent-d)}
+.icd-row .t{font-size:13.5px}.icd-row .sub{font-size:12px}
+.icd-hint{padding:6px 10px}
+.icd-chips:empty{display:none}
+.seg.icd-sys button{white-space:nowrap}
